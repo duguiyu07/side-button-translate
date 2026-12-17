@@ -1,4 +1,8 @@
 using System.IO;
+using System.IO.Compression;
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Text;
 using System.Windows;
 using SideButtonTranslate.Models;
 using SideButtonTranslate.Services;
@@ -42,7 +46,8 @@ internal static class Program
             ("PopupPositionerTests.NonOverlappingPlacement", TestPopupPositioner),
             ("BinaryDictionaryIndexTests.LookupLemmasAndTraditional", TestBinaryDictionaryIndex),
             ("LlmStreamParserTests.SseParsingAndPrompts", TestLlmStreamParserAndPrompts),
-            ("LocalizationAndDefaultsTests.AllLanguagesComplete", TestLocalizationAndDefaults)
+            ("LocalizationAndDefaultsTests.AllLanguagesComplete", TestLocalizationAndDefaults),
+            ("UpdateServiceTests.VersionParsingAssetsAndSafety", TestUpdateService)
         };
 
         int passed = 0;
@@ -260,6 +265,142 @@ internal static class Program
                 Assert.True(!string.IsNullOrWhiteSpace(val) && val != key,
                     $"Missing or empty localization for {lang}.{key}");
             }
+        }
+    }
+
+    private static void TestUpdateService()
+    {
+        // 1. SemVer comparison
+        Assert.Equal(0, UpdateService.CompareVersions("0.1.0", "v0.1.0"), "Equal versions with v prefix");
+        Assert.True(UpdateService.CompareVersions("0.1.0", "v0.2.0") < 0, "0.1.0 < v0.2.0");
+        Assert.True(UpdateService.CompareVersions("0.10.0", "v0.2.0") > 0, "0.10.0 > v0.2.0");
+        Assert.True(UpdateService.CompareVersions("0.2.0-beta.1", "v0.2.0") < 0, "prerelease < stable");
+        Assert.Equal(0, UpdateService.CompareVersions("0.1.0+abc123", "v0.1.0"), "build metadata ignored");
+
+        // 2. GitHub Release JSON parsing & asset selection
+        const string releaseJson = """
+            {
+              "tag_name": "v0.2.0",
+              "name": "SideButtonTranslate v0.2.0",
+              "body": "- Added auto-updater\n- Bug fixes",
+              "html_url": "https://github.com/duguiyu07/side-button-translate/releases/tag/v0.2.0",
+              "published_at": "2026-12-18T10:00:00Z",
+              "assets": [
+                {
+                  "name": "SHA256SUMS.txt",
+                  "browser_download_url": "https://example.com/SHA256SUMS.txt",
+                  "size": 128
+                },
+                {
+                  "name": "SideButtonTranslate-v0.2.0-win-x64.exe",
+                  "browser_download_url": "https://example.com/app.exe",
+                  "size": 1000
+                },
+                {
+                  "name": "SideButtonTranslate-v0.2.0-win-x64.zip",
+                  "browser_download_url": "https://example.com/app.zip",
+                  "size": 900,
+                  "digest": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+                }
+              ]
+            }
+            """;
+
+        UpdateCheckResult parsed = UpdateService.ParseReleaseJson(releaseJson, "0.1.0", Architecture.X64, isSelfContained: false);
+        Assert.True(parsed.IsUpdateAvailable, "0.1.0 -> v0.2.0 is available");
+        Assert.Equal("0.2.0", parsed.LatestVersion, "Normalized latest version");
+        Assert.NotNull(parsed.Asset, "Asset selected");
+        Assert.Equal("SideButtonTranslate-v0.2.0-win-x64.zip", parsed.Asset!.Name, "Zip preferred over raw exe");
+        Assert.Equal("https://example.com/SHA256SUMS.txt", parsed.Sha256SumsUrl, "SHA256SUMS.txt detected");
+        Assert.Equal(
+            "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            UpdateService.ExtractSha256FromDigest(parsed.Asset.Digest),
+            "Digest sha256 extracted");
+
+        const string noBinaryJson = """
+            {
+              "tag_name": "v0.2.0",
+              "name": "v0.2.0",
+              "body": "",
+              "html_url": "https://example.com/release",
+              "assets": [
+                { "name": "notes.txt", "browser_download_url": "https://example.com/notes.txt", "size": 12 }
+              ]
+            }
+            """;
+        UpdateCheckResult noAssetParsed = UpdateService.ParseReleaseJson(noBinaryJson, "0.1.0", Architecture.X64);
+        Assert.True(noAssetParsed.IsUpdateAvailable, "Update flag still true without binary asset");
+        Assert.Null(noAssetParsed.Asset, "Non-binary assets ignored");
+
+        // 3. SHA256SUMS parsing & file hash verification
+        string tempRoot = Path.Combine(Path.GetTempPath(), $"sbt_update_test_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempRoot);
+        try
+        {
+            string sampleFile = Path.Combine(tempRoot, "payload.bin");
+            byte[] payloadBytes = Encoding.UTF8.GetBytes("side-button-translate-test-payload");
+            File.WriteAllBytes(sampleFile, payloadBytes);
+            string expectedHex = Convert.ToHexString(SHA256.HashData(payloadBytes)).ToLowerInvariant();
+
+            string sumsContent = $"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa  other.zip\n{expectedHex}  dist/SideButtonTranslate-v0.2.0-win-x64.zip\n";
+            Assert.Equal(
+                expectedHex,
+                UpdateService.ParseSha256Sums(sumsContent, "SideButtonTranslate-v0.2.0-win-x64.zip"),
+                "SHA256SUMS line parsed");
+            Assert.True(UpdateService.VerifyFileSha256(sampleFile, expectedHex), "Valid SHA256 passes");
+            Assert.True(!UpdateService.VerifyFileSha256(sampleFile, new string('0', 64)), "Wrong SHA256 fails");
+
+            // 4. Safe zip extraction (flat & nested) + Zip Slip rejection
+            string flatZip = Path.Combine(tempRoot, "flat.zip");
+            using (ZipArchive z = ZipFile.Open(flatZip, ZipArchiveMode.Create))
+            {
+                ZipArchiveEntry e = z.CreateEntry("SideButtonTranslate.exe");
+                using var w = new StreamWriter(e.Open());
+                w.Write("exe-stub");
+            }
+            string flatExtract = Path.Combine(tempRoot, "flat_out");
+            UpdateService.ExtractZipSafely(flatZip, flatExtract);
+            Assert.Equal(flatExtract, UpdateService.FindPayloadDirectory(flatExtract, "SideButtonTranslate.exe"), "Flat zip payload located");
+
+            string nestedZip = Path.Combine(tempRoot, "nested.zip");
+            using (ZipArchive z = ZipFile.Open(nestedZip, ZipArchiveMode.Create))
+            {
+                ZipArchiveEntry e = z.CreateEntry("app/SideButtonTranslate.exe");
+                using var w = new StreamWriter(e.Open());
+                w.Write("exe-stub");
+            }
+            string nestedExtract = Path.Combine(tempRoot, "nested_out");
+            UpdateService.ExtractZipSafely(nestedZip, nestedExtract);
+            Assert.Equal(Path.Combine(nestedExtract, "app"), UpdateService.FindPayloadDirectory(nestedExtract, "SideButtonTranslate.exe"), "Nested zip payload located");
+
+            string evilZip = Path.Combine(tempRoot, "evil.zip");
+            using (ZipArchive z = ZipFile.Open(evilZip, ZipArchiveMode.Create))
+            {
+                ZipArchiveEntry e = z.CreateEntry("../evil.txt");
+                using var w = new StreamWriter(e.Open());
+                w.Write("bad");
+            }
+            bool zipSlipBlocked = false;
+            try
+            {
+                UpdateService.ExtractZipSafely(evilZip, Path.Combine(tempRoot, "evil_out"));
+            }
+            catch (InvalidDataException)
+            {
+                zipSlipBlocked = true;
+            }
+            Assert.True(zipSlipBlocked, "Zip Slip entry rejected");
+
+            // 5. PowerShell script escaping
+            var prepared = new PreparedUpdate("0.2.0", @"C:\Apps\O'Connor\staging\extracted", @"C:\Apps\O'Connor\staging", false, null);
+            string script = UpdateService.BuildUpdateScript(1234, prepared, @"C:\Apps\O'Connor", "SideButtonTranslate.exe", "0.1.0");
+            Assert.True(script.Contains("O''Connor", StringComparison.Ordinal), "Single quotes escaped in PowerShell script");
+            Assert.True(script.Contains("--updated-from", StringComparison.Ordinal), "Updated-from flag present");
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+                Directory.Delete(tempRoot, recursive: true);
         }
     }
 }

@@ -22,6 +22,7 @@ public partial class App : Application
     private SettingsService? _settingsService;
     private DictionaryService? _dictionaryService;
     private LlmTranslationService? _llmService;
+    private UpdateService? _updateService;
     private SelectionCaptureService? _captureService;
     private TranslationCoordinator? _coordinator;
     private GlobalMouseHook? _mouseHook;
@@ -31,9 +32,12 @@ public partial class App : Application
     private WinForms.NotifyIcon? _trayIcon;
     private WinForms.ToolStripMenuItem? _openSettingsMenuItem;
     private WinForms.ToolStripMenuItem? _pauseMenuItem;
+    private WinForms.ToolStripMenuItem? _checkUpdatesMenuItem;
     private WinForms.ToolStripMenuItem? _exitMenuItem;
     private Icon? _generatedTrayIcon;
     private bool _isCurrentThemeDark = true;
+    private UpdateCheckResult? _availableUpdate;
+    private bool _balloonForUpdateAvailable;
 
     protected override void OnStartup(StartupEventArgs e)
     {
@@ -56,6 +60,7 @@ public partial class App : Application
 
         _dictionaryService = new DictionaryService(_settingsService.DataDirectory);
         _llmService = new LlmTranslationService();
+        _updateService = new UpdateService(_settingsService.DataDirectory);
         _captureService = new SelectionCaptureService(Dispatcher);
         var languageDetector = new LanguageDetector();
 
@@ -125,6 +130,29 @@ public partial class App : Application
         {
             ShowSettingsWindow();
         }
+
+        string dataDir = _settingsService.DataDirectory;
+        CancellationToken appCt = _ipcCts?.Token ?? CancellationToken.None;
+        _ = Task.Run(async () =>
+        {
+            await Task.Delay(1500, appCt);
+            UpdateService.CleanupOldUpdates(dataDir);
+        }, appCt);
+
+        if (TryGetUpdatedFromArg(e.Args))
+        {
+            _balloonForUpdateAvailable = false;
+            _trayIcon?.ShowBalloonTip(
+                4000,
+                LocalizationService.Get("Str_UpdateCompletedTitle"),
+                LocalizationService.Format("Str_UpdateCompletedBodyFmt", UpdateService.CurrentVersionString),
+                WinForms.ToolTipIcon.Info);
+        }
+
+        if (_settingsService.Current.AutoCheckUpdates)
+        {
+            StartSilentUpdateCheck(appCt);
+        }
     }
 
     private void SystemEvents_UserPreferenceChanged(object sender, UserPreferenceChangedEventArgs e)
@@ -180,10 +208,12 @@ public partial class App : Application
         var menu = new WinForms.ContextMenuStrip();
         _openSettingsMenuItem = new WinForms.ToolStripMenuItem("", null, (_, _) => Dispatcher.Invoke(ShowSettingsWindow));
         _pauseMenuItem = new WinForms.ToolStripMenuItem("", null, (_, _) => Dispatcher.Invoke(ToggleHookPause));
+        _checkUpdatesMenuItem = new WinForms.ToolStripMenuItem("", null, (_, _) => Dispatcher.Invoke(() => ShowSettingsForUpdate(forceRecheck: _availableUpdate is null)));
         _exitMenuItem = new WinForms.ToolStripMenuItem("", null, (_, _) => Dispatcher.Invoke(Shutdown));
 
         menu.Items.Add(_openSettingsMenuItem);
         menu.Items.Add(_pauseMenuItem);
+        menu.Items.Add(_checkUpdatesMenuItem);
         menu.Items.Add(new WinForms.ToolStripSeparator());
         menu.Items.Add(_exitMenuItem);
 
@@ -194,6 +224,11 @@ public partial class App : Application
             Visible = true
         };
         _trayIcon.DoubleClick += (_, _) => Dispatcher.Invoke(ShowSettingsWindow);
+        _trayIcon.BalloonTipClicked += (_, _) =>
+        {
+            if (_balloonForUpdateAvailable)
+                Dispatcher.Invoke(() => ShowSettingsForUpdate(forceRecheck: false));
+        };
         RefreshTrayLocalization();
     }
 
@@ -204,6 +239,12 @@ public partial class App : Application
             _openSettingsMenuItem.Text = LocalizationService.Get("Str_TrayOpenSettings");
         if (_pauseMenuItem is not null)
             _pauseMenuItem.Text = LocalizationService.Get(isActive ? "Str_TrayPause" : "Str_TrayResume");
+        if (_checkUpdatesMenuItem is not null)
+        {
+            _checkUpdatesMenuItem.Text = _availableUpdate is { IsUpdateAvailable: true }
+                ? LocalizationService.Format("Str_TrayUpdateAvailableFmt", _availableUpdate.LatestVersion)
+                : LocalizationService.Get("Str_TrayCheckUpdates");
+        }
         if (_exitMenuItem is not null)
             _exitMenuItem.Text = LocalizationService.Get("Str_TrayExit");
         if (_trayIcon is not null)
@@ -221,12 +262,20 @@ public partial class App : Application
 
     private void ShowSettingsWindow()
     {
-        if (_settingsService is null || _dictionaryService is null || _llmService is null)
+        if (_settingsService is null || _dictionaryService is null || _llmService is null || _updateService is null)
             return;
 
         if (_settingsWindow is null)
         {
-            _settingsWindow = new SettingsWindow(_settingsService, _dictionaryService, _llmService, _isCurrentThemeDark);
+            _settingsWindow = new SettingsWindow(
+                _settingsService,
+                _dictionaryService,
+                _llmService,
+                _updateService,
+                () => Dispatcher.Invoke(Shutdown),
+                _isCurrentThemeDark);
+            if (_availableUpdate is not null)
+                _settingsWindow.ApplyUpdateCheckResult(_availableUpdate);
         }
         else
         {
@@ -241,6 +290,58 @@ public partial class App : Application
             _settingsWindow.WindowState = WindowState.Normal;
 
         _settingsWindow.Activate();
+    }
+
+    private void ShowSettingsForUpdate(bool forceRecheck)
+    {
+        ShowSettingsWindow();
+        _settingsWindow?.FocusUpdatesSectionAndCheck(forceRecheck);
+    }
+
+    private void StartSilentUpdateCheck(CancellationToken ct)
+    {
+        UpdateService? service = _updateService;
+        if (service is null)
+            return;
+
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await Task.Delay(5000, ct);
+                UpdateCheckResult result = await service.CheckForUpdateAsync(ct);
+                if (!result.IsUpdateAvailable)
+                    return;
+
+                _ = Dispatcher.BeginInvoke(() =>
+                {
+                    _availableUpdate = result;
+                    RefreshTrayLocalization();
+                    _settingsWindow?.ApplyUpdateCheckResult(result);
+
+                    _balloonForUpdateAvailable = true;
+                    _trayIcon?.ShowBalloonTip(
+                        5000,
+                        LocalizationService.Get("Str_TrayUpdateBalloonTitle"),
+                        LocalizationService.Format("Str_TrayUpdateBalloonBodyFmt", result.LatestVersion),
+                        WinForms.ToolTipIcon.Info);
+                });
+            }
+            catch
+            {
+                // Silent background check swallows network/rate-limit errors.
+            }
+        }, ct);
+    }
+
+    private static bool TryGetUpdatedFromArg(string[] args)
+    {
+        for (int i = 0; i < args.Length; i++)
+        {
+            if (string.Equals(args[i], "--updated-from", StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+        return false;
     }
 
     private void StartIpcWakeupListener()
@@ -318,6 +419,7 @@ public partial class App : Application
         _popupWindow?.Close();
         _mouseHook?.Dispose();
         _coordinator?.Dispose();
+        _updateService?.Dispose();
 
         if (_trayIcon is not null)
         {

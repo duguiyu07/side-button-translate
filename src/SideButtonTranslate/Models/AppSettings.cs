@@ -56,6 +56,7 @@ public sealed class AppSettings
     public double FontSize { get; set; } = 12.0;
     public AppThemeMode ThemeMode { get; set; } = AppThemeMode.System;
     public bool UseOfflineDictionary { get; set; } = true;
+    public bool AutoCheckUpdates { get; set; } = true;
 
     public AppSettings Clone() => new()
     {
@@ -71,6 +72,7 @@ public sealed class AppSettings
         ApiKey = ApiKey,
         FontSize = Math.Clamp(FontSize, 11.0, 18.0),
         ThemeMode = ThemeMode,
-        UseOfflineDictionary = UseOfflineDictionary
+        UseOfflineDictionary = UseOfflineDictionary,
+        AutoCheckUpdates = AutoCheckUpdates
     };
 }

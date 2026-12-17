@@ -14,14 +14,19 @@ public partial class SettingsWindow : Window
     private readonly SettingsService _settingsService;
     private readonly DictionaryService _dictionaryService;
     private readonly LlmTranslationService _llmService;
+    private readonly UpdateService _updateService;
+    private readonly Action _requestShutdown;
 
     private bool _isLoading;
     private bool _isSyncingApiKey;
     private bool _showPlainApiKey;
     private bool _isCurrentDark = true;
+    private bool _isDownloadingUpdate;
     private LanguageCode _prevMyLang;
     private LanguageCode _prevSecondLang;
     private CancellationTokenSource? _testCts;
+    private CancellationTokenSource? _updateCts;
+    private UpdateCheckResult? _latestUpdateResult;
 
     public bool AllowCloseToExit { get; set; }
 
@@ -33,11 +38,15 @@ public partial class SettingsWindow : Window
         SettingsService settingsService,
         DictionaryService dictionaryService,
         LlmTranslationService llmService,
+        UpdateService updateService,
+        Action requestShutdown,
         bool isCurrentDark)
     {
         _settingsService = settingsService;
         _dictionaryService = dictionaryService;
         _llmService = llmService;
+        _updateService = updateService;
+        _requestShutdown = requestShutdown;
         _isCurrentDark = isCurrentDark;
 
         InitializeComponent();
@@ -111,6 +120,19 @@ public partial class SettingsWindow : Window
         RebuildLocalizedOptionLists();
         UpdateRoutePreview();
         RefreshDictionaryStatus();
+        RefreshVersionAndUpdateLocalization();
+    }
+
+    private void RefreshVersionAndUpdateLocalization()
+    {
+        CurrentVersionText.Text = LocalizationService.Format(
+            "Str_CurrentVersionFmt",
+            UpdateService.CurrentVersionString);
+
+        if (_latestUpdateResult is not null && !_isDownloadingUpdate)
+        {
+            ApplyUpdateCheckResult(_latestUpdateResult);
+        }
     }
 
     public void ReloadCurrentSettings()
@@ -149,6 +171,9 @@ public partial class SettingsWindow : Window
             ThemeCombo.SelectedValue = s.ThemeMode;
             UseOfflineDictCheck.IsChecked = s.UseOfflineDictionary;
             RefreshDictionaryStatus();
+
+            AutoCheckUpdatesCheck.IsChecked = s.AutoCheckUpdates;
+            RefreshVersionAndUpdateLocalization();
 
             TestResultText.Text = string.Empty;
         }
@@ -300,7 +325,8 @@ public partial class SettingsWindow : Window
             ApiKey = apiKey.Trim(),
             FontSize = Math.Round(FontSizeSlider.Value),
             ThemeMode = ThemeCombo.SelectedValue is AppThemeMode mode ? mode : AppThemeMode.System,
-            UseOfflineDictionary = UseOfflineDictCheck.IsChecked == true
+            UseOfflineDictionary = UseOfflineDictCheck.IsChecked == true,
+            AutoCheckUpdates = AutoCheckUpdatesCheck.IsChecked == true
         };
     }
 
@@ -339,6 +365,200 @@ public partial class SettingsWindow : Window
             Process.Start(new ProcessStartInfo
             {
                 FileName = _settingsService.DataDirectory,
+                UseShellExecute = true
+            });
+        }
+        catch
+        {
+            // Ignore shell launch errors.
+        }
+    }
+
+    internal void ApplyUpdateCheckResult(UpdateCheckResult result)
+    {
+        _latestUpdateResult = result;
+        UpdateProgressPanel.Visibility = Visibility.Collapsed;
+        CancelUpdateButton.Visibility = Visibility.Collapsed;
+
+        UpdateStatusText.Visibility = Visibility.Visible;
+        if (result.IsUpdateAvailable)
+        {
+            UpdateStatusText.SetResourceReference(TextBlock.ForegroundProperty, "AccentBrush");
+            UpdateStatusText.Text = result.Asset is null
+                ? $"{LocalizationService.Format("Str_UpdateAvailableFmt", result.LatestVersion)} · {LocalizationService.Get("Str_UpdateNoAsset")}"
+                : LocalizationService.Format("Str_UpdateAvailableFmt", result.LatestVersion);
+
+            InstallUpdateButton.Visibility = result.Asset is not null ? Visibility.Visible : Visibility.Collapsed;
+            InstallUpdateButton.IsEnabled = result.Asset is not null;
+
+            if (!string.IsNullOrWhiteSpace(result.ReleaseNotes))
+            {
+                ReleaseNotesText.Text = result.ReleaseNotes;
+                ReleaseNotesBorder.Visibility = Visibility.Visible;
+            }
+            else
+            {
+                ReleaseNotesBorder.Visibility = Visibility.Collapsed;
+            }
+        }
+        else
+        {
+            InstallUpdateButton.Visibility = Visibility.Collapsed;
+            ReleaseNotesBorder.Visibility = Visibility.Collapsed;
+            UpdateStatusText.SetResourceReference(TextBlock.ForegroundProperty, "SuccessBrush");
+            UpdateStatusText.Text = result.NoPublishedRelease
+                ? LocalizationService.Get("Str_UpdateNoRelease")
+                : LocalizationService.Format("Str_UpdateUpToDateFmt", result.CurrentVersion);
+        }
+    }
+
+    public void FocusUpdatesSectionAndCheck(bool forceRecheck)
+    {
+        Dispatcher.BeginInvoke(() =>
+        {
+            SettingsScrollViewerControl.ScrollToBottom();
+            if (!_isDownloadingUpdate && (forceRecheck || _latestUpdateResult is null || !_latestUpdateResult.IsUpdateAvailable))
+            {
+                _ = CheckUpdatesCoreAsync();
+            }
+        });
+    }
+
+    private async void CheckUpdateButton_Click(object sender, RoutedEventArgs e)
+    {
+        await CheckUpdatesCoreAsync();
+    }
+
+    private async Task CheckUpdatesCoreAsync()
+    {
+        if (_isDownloadingUpdate)
+            return;
+
+        _updateCts?.Cancel();
+        _updateCts?.Dispose();
+        _updateCts = new CancellationTokenSource();
+        CancellationToken ct = _updateCts.Token;
+
+        CheckUpdateButton.IsEnabled = false;
+        InstallUpdateButton.IsEnabled = false;
+        UpdateProgressPanel.Visibility = Visibility.Collapsed;
+        UpdateStatusText.Visibility = Visibility.Visible;
+        UpdateStatusText.SetResourceReference(TextBlock.ForegroundProperty, "SecondaryTextBrush");
+        UpdateStatusText.Text = LocalizationService.Get("Str_CheckingUpdates");
+
+        try
+        {
+            UpdateCheckResult result = await _updateService.CheckForUpdateAsync(ct);
+            ApplyUpdateCheckResult(result);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            // Superseded by another check or cancelled.
+        }
+        catch (Exception ex)
+        {
+            InstallUpdateButton.Visibility = Visibility.Collapsed;
+            ReleaseNotesBorder.Visibility = Visibility.Collapsed;
+            UpdateStatusText.SetResourceReference(TextBlock.ForegroundProperty, "ErrorBrush");
+            UpdateStatusText.Text = LocalizationService.Format("Str_UpdateCheckFailedFmt", ex.Message);
+        }
+        finally
+        {
+            CheckUpdateButton.IsEnabled = true;
+        }
+    }
+
+    private async void InstallUpdateButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_latestUpdateResult is null || !_latestUpdateResult.IsUpdateAvailable || _latestUpdateResult.Asset is null)
+            return;
+
+        _updateCts?.Cancel();
+        _updateCts?.Dispose();
+        _updateCts = new CancellationTokenSource();
+        CancellationToken ct = _updateCts.Token;
+
+        _isDownloadingUpdate = true;
+        CheckUpdateButton.IsEnabled = false;
+        InstallUpdateButton.IsEnabled = false;
+        CancelUpdateButton.Visibility = Visibility.Visible;
+        CancelUpdateButton.IsEnabled = true;
+
+        UpdateStatusText.Visibility = Visibility.Visible;
+        UpdateStatusText.SetResourceReference(TextBlock.ForegroundProperty, "SecondaryTextBrush");
+        UpdateStatusText.Text = LocalizationService.Format("Str_UpdateDownloadingFmt", 0);
+
+        UpdateProgressPanel.Visibility = Visibility.Visible;
+        UpdateProgressBar.IsIndeterminate = false;
+        UpdateProgressBar.Value = 0;
+        UpdateProgressText.Text = "0%";
+
+        var progress = new Progress<UpdateDownloadProgress>(p =>
+        {
+            if (p.TotalBytes is > 0)
+            {
+                int pct = (int)Math.Round(p.Percentage);
+                UpdateProgressBar.IsIndeterminate = false;
+                UpdateProgressBar.Value = p.Percentage;
+                UpdateProgressText.Text = $"{pct}%";
+                UpdateStatusText.Text = LocalizationService.Format("Str_UpdateDownloadingFmt", pct);
+            }
+            else
+            {
+                UpdateProgressBar.IsIndeterminate = true;
+                UpdateProgressText.Text = $"{p.BytesReceived / 1024.0:F0} KB";
+            }
+        });
+
+        try
+        {
+            PreparedUpdate prepared = await _updateService.DownloadAndPrepareUpdateAsync(_latestUpdateResult, progress, ct);
+
+            CancelUpdateButton.IsEnabled = false;
+            UpdateProgressBar.IsIndeterminate = true;
+            UpdateProgressText.Text = "100%";
+            UpdateStatusText.Text = LocalizationService.Get("Str_UpdatePreparing");
+
+            await Task.Delay(150, ct);
+            UpdateStatusText.Text = LocalizationService.Get("Str_UpdateRestarting");
+            _updateService.LaunchUpdaterAndExit(prepared, _requestShutdown);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            UpdateProgressPanel.Visibility = Visibility.Collapsed;
+            UpdateStatusText.SetResourceReference(TextBlock.ForegroundProperty, "SecondaryTextBrush");
+            UpdateStatusText.Text = LocalizationService.Get("Str_UpdateCancelled");
+        }
+        catch (Exception ex)
+        {
+            UpdateProgressPanel.Visibility = Visibility.Collapsed;
+            UpdateStatusText.SetResourceReference(TextBlock.ForegroundProperty, "ErrorBrush");
+            UpdateStatusText.Text = LocalizationService.Format("Str_UpdateInstallFailedFmt", ex.Message);
+        }
+        finally
+        {
+            _isDownloadingUpdate = false;
+            CheckUpdateButton.IsEnabled = true;
+            CancelUpdateButton.Visibility = Visibility.Collapsed;
+            InstallUpdateButton.IsEnabled = _latestUpdateResult is { IsUpdateAvailable: true, Asset: not null };
+        }
+    }
+
+    private void CancelUpdateButton_Click(object sender, RoutedEventArgs e)
+    {
+        _updateCts?.Cancel();
+    }
+
+    private void OpenReleasePageButton_Click(object sender, RoutedEventArgs e)
+    {
+        string url = !string.IsNullOrWhiteSpace(_latestUpdateResult?.ReleaseHtmlUrl)
+            ? _latestUpdateResult.ReleaseHtmlUrl
+            : UpdateService.ReleasesPageUrl;
+        try
+        {
+            Process.Start(new ProcessStartInfo
+            {
+                FileName = url,
                 UseShellExecute = true
             });
         }
