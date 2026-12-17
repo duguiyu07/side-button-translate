@@ -1,0 +1,41 @@
+# .NET / Visual Studio build outputs and caches
+bin/
+obj/
+[Dd]ebug/
+[Rr]elease/
+x64/
+x86/
+artifacts/
+dist/
+publish/
+.vs/
+*.user
+*.suo
+*.userosscache
+*.sln.docstates
+*.cache
+*.log
+*.nupkg
+*.snupkg
+
+# Editors and IDEs
+.vscode/
+.idea/
+*.swp
+*~
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Local runtime and user data
+dict.bin
+settings.json
+*.db
+
+# OS files
+Thumbs.db
+Desktop.ini
+.DS_Store

@@ -1,0 +1,211 @@
+<Window x:Class="SideButtonTranslate.Views.FloatingPopupWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        WindowStyle="None"
+        AllowsTransparency="True"
+        Background="Transparent"
+        Topmost="True"
+        ShowInTaskbar="False"
+        ShowActivated="False"
+        ResizeMode="NoResize"
+        SizeToContent="WidthAndHeight"
+        UseLayoutRounding="True"
+        SnapsToDevicePixels="True">
+    <Window.Resources>
+        <Style x:Key="ThinScrollBarThumb" TargetType="Thumb">
+            <Setter Property="OverridesDefaultStyle" Value="True"/>
+            <Setter Property="IsTabStop" Value="False"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Thumb">
+                        <Border Background="{DynamicResource ScrollThumbBrush}"
+                                CornerRadius="2"
+                                Margin="1,2"/>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style x:Key="ThinScrollBar" TargetType="ScrollBar">
+            <Setter Property="Stylus.IsFlicksEnabled" Value="False"/>
+            <Setter Property="Width" Value="5"/>
+            <Setter Property="MinWidth" Value="5"/>
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ScrollBar">
+                        <Grid Background="Transparent">
+                            <Track x:Name="PART_Track" IsDirectionReversed="True">
+                                <Track.Thumb>
+                                    <Thumb Style="{StaticResource ThinScrollBarThumb}"/>
+                                </Track.Thumb>
+                            </Track>
+                        </Grid>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style x:Key="ThinScrollViewer" TargetType="ScrollViewer">
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ScrollViewer">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <ScrollContentPresenter Grid.Column="0"
+                                                    Margin="{TemplateBinding Padding}"
+                                                    CanContentScroll="{TemplateBinding CanContentScroll}"/>
+                            <ScrollBar x:Name="PART_VerticalScrollBar"
+                                       Grid.Column="1"
+                                       Style="{StaticResource ThinScrollBar}"
+                                       Orientation="Vertical"
+                                       Value="{TemplateBinding VerticalOffset}"
+                                       Maximum="{TemplateBinding ScrollableHeight}"
+                                       ViewportSize="{TemplateBinding ViewportHeight}"
+                                       Visibility="{TemplateBinding ComputedVerticalScrollBarVisibility}"/>
+                        </Grid>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style x:Key="PopupIconButton" TargetType="Button">
+            <Setter Property="Width" Value="24"/>
+            <Setter Property="Height" Value="24"/>
+            <Setter Property="Margin" Value="0,1"/>
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Focusable" Value="False"/>
+            <Setter Property="Foreground" Value="{DynamicResource SecondaryTextBrush}"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="BtnBorder"
+                                Background="{TemplateBinding Background}"
+                                CornerRadius="4">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="BtnBorder" Property="Background" Value="{DynamicResource HoverSurfaceBrush}"/>
+                                <Setter Property="Foreground" Value="{DynamicResource PrimaryTextBrush}"/>
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="BtnBorder" Property="Background" Value="{DynamicResource PressedSurfaceBrush}"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+    </Window.Resources>
+
+    <Grid Margin="10">
+        <Border x:Name="PopupRootBorder"
+                CornerRadius="5"
+                BorderThickness="1"
+                BorderBrush="{DynamicResource BorderBrushColor}"
+                Background="{DynamicResource PopupBackgroundBrush}"
+                MinWidth="200"
+                MaxWidth="340"
+                MinHeight="86"
+                MaxHeight="210">
+            <Border.Effect>
+                <DropShadowEffect BlurRadius="14" ShadowDepth="2" Opacity="0.28" Color="#000000"/>
+            </Border.Effect>
+
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="1"/>
+                    <ColumnDefinition Width="32"/>
+                </Grid.ColumnDefinitions>
+
+                <!-- Left column: translation / dictionary content -->
+                <ScrollViewer x:Name="ContentScrollViewer"
+                              Grid.Column="0"
+                              Style="{StaticResource ThinScrollViewer}"
+                              VerticalScrollBarVisibility="Auto"
+                              HorizontalScrollBarVisibility="Disabled"
+                              Padding="10,8,6,8">
+                    <StackPanel>
+                        <TextBlock x:Name="DictHeaderBlock"
+                                   Visibility="Collapsed"
+                                   TextWrapping="Wrap"
+                                   Margin="0,0,0,4"
+                                   FontFamily="Segoe UI, Microsoft YaHei UI">
+                            <Run x:Name="HeadwordRun" FontWeight="SemiBold" Foreground="{DynamicResource PrimaryTextBrush}"/>
+                            <Run Text=" "/>
+                            <Run x:Name="PhoneticRun" Foreground="{DynamicResource SecondaryTextBrush}"/>
+                        </TextBlock>
+
+                        <TextBlock x:Name="LoadingBlock"
+                                   Text="{DynamicResource Str_PopupLoading}"
+                                   Foreground="{DynamicResource SecondaryTextBrush}"
+                                   FontFamily="Segoe UI, Microsoft YaHei UI"
+                                   Visibility="Collapsed"/>
+
+                        <TextBox x:Name="ResultTextBox"
+                                 IsReadOnly="True"
+                                 BorderThickness="0"
+                                 Background="Transparent"
+                                 Foreground="{DynamicResource PrimaryTextBrush}"
+                                 SelectionBrush="{DynamicResource AccentBrush}"
+                                 TextWrapping="Wrap"
+                                 AcceptsReturn="True"
+                                 Padding="0"
+                                 Margin="0"
+                                 VerticalScrollBarVisibility="Disabled"
+                                 HorizontalScrollBarVisibility="Disabled"
+                                 FontFamily="Segoe UI, Microsoft YaHei UI"
+                                 PreviewMouseWheel="ResultTextBox_PreviewMouseWheel"/>
+                    </StackPanel>
+                </ScrollViewer>
+
+                <!-- Vertical divider -->
+                <Border Grid.Column="1" Background="{DynamicResource DividerBrush}"/>
+
+                <!-- Right column: icon buttons (Copy, Retry, Settings) -->
+                <StackPanel Grid.Column="2"
+                            VerticalAlignment="Center"
+                            HorizontalAlignment="Center"
+                            Margin="0,4">
+                    <Button x:Name="CopyButton"
+                            Style="{StaticResource PopupIconButton}"
+                            ToolTip="{DynamicResource Str_CopyTip}"
+                            Click="CopyButton_Click">
+                        <Path x:Name="CopyIconPath"
+                              Width="13" Height="13"
+                              Stretch="Uniform"
+                              Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
+                              Data="{StaticResource CopyIcon}"/>
+                    </Button>
+
+                    <Button x:Name="RetryButton"
+                            Style="{StaticResource PopupIconButton}"
+                            ToolTip="{DynamicResource Str_RetryTip}"
+                            Click="RetryButton_Click">
+                        <Path Width="13.5" Height="13.5"
+                              Stretch="Uniform"
+                              Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
+                              Data="{StaticResource RetryIcon}"/>
+                    </Button>
+
+                    <Button x:Name="SettingsButton"
+                            Style="{StaticResource PopupIconButton}"
+                            ToolTip="{DynamicResource Str_SettingsTip}"
+                            Click="SettingsButton_Click">
+                        <Path Width="13" Height="13"
+                              Stretch="Uniform"
+                              Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
+                              Data="{StaticResource SettingsIcon}"/>
+                    </Button>
+                </StackPanel>
+            </Grid>
+        </Border>
+    </Grid>
+</Window>
