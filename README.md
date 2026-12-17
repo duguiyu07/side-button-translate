@@ -18,19 +18,19 @@ The entire application interface automatically switches to match **My Language (
 
 ## Features
 
-![llmtranslate](E:\projects\side-button-translate\demo-img\llmtranslate.png)
+![llmtranslate](demo-img/llmtranslate.png)
 
 Selected text in **My Language (A)** translates to **Second Language (B)**, and vice versa. For **sentences & phrases**, streamed in real time via any OpenAI-compatible `/chat/completions` API.
 
-![synonym](E:\projects\side-button-translate\demo-img\synonym.png)
+![synonym](demo-img/synonym.png)
 
 **A-Language (My Language) Single Words**: Queries the LLM for multiple B-language candidates with concise usage/nuance explanations (cached locally for instant repeat lookups).
 
-![dictionary](E:\projects\side-button-translate\demo-img\dictionary.png)
+![dictionary](demo-img/dictionary.png)
 
 **B-Language (Second Language) Single Words**: Looked up via a fast 3-tier dictionary pipeline first (local offline binary index → local cache → online dictionary APIs), falling back to the LLM only when no dictionary entry is found.
 
-![mixlang](E:\projects\side-button-translate\demo-img\mixlang.png)
+![mixlang](demo-img/mixlang.png)
 
 Any language outside A and B automatically translates into **My Language (A)**.
 
