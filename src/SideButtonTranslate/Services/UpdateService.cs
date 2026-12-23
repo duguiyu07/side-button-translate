@@ -137,7 +137,7 @@ internal sealed class UpdateService : IDisposable
                 return $"{v.Major}.{v.Minor}.{patch}";
             }
 
-            return "0.1.0";
+            return "0.1.1";
         }
     }
 

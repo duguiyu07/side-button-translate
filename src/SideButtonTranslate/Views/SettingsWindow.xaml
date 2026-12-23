@@ -2,10 +2,10 @@
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="{DynamicResource Str_SettingsTitle}"
-        Width="560"
-        Height="650"
-        MinWidth="500"
-        MinHeight="520"
+        Width="640"
+        Height="520"
+        MinWidth="580"
+        MinHeight="460"
         WindowStartupLocation="CenterScreen"
         Background="{DynamicResource SettingsBackgroundBrush}"
         Foreground="{DynamicResource PrimaryTextBrush}"
@@ -15,26 +15,34 @@
         SnapsToDevicePixels="True">
 
     <Window.Resources>
+        <BooleanToVisibilityConverter x:Key="BoolToVis"/>
+
+        <!-- Grouped inset card (macOS System Settings style, 5px radius) -->
         <Style x:Key="SectionCard" TargetType="Border">
             <Setter Property="Background" Value="{DynamicResource CardBackgroundBrush}"/>
             <Setter Property="BorderBrush" Value="{DynamicResource BorderBrushColor}"/>
             <Setter Property="BorderThickness" Value="1"/>
-            <Setter Property="CornerRadius" Value="8"/>
-            <Setter Property="Padding" Value="16,14"/>
-            <Setter Property="Margin" Value="0,0,0,12"/>
+            <Setter Property="CornerRadius" Value="5"/>
+            <Setter Property="Margin" Value="0,0,0,14"/>
         </Style>
 
-        <Style x:Key="SectionHeader" TargetType="TextBlock">
-            <Setter Property="FontSize" Value="14"/>
+        <Style x:Key="SectionGroupLabel" TargetType="TextBlock">
+            <Setter Property="FontSize" Value="12"/>
             <Setter Property="FontWeight" Value="SemiBold"/>
-            <Setter Property="Foreground" Value="{DynamicResource PrimaryTextBrush}"/>
-            <Setter Property="Margin" Value="0,0,0,10"/>
+            <Setter Property="Foreground" Value="{DynamicResource SecondaryTextBrush}"/>
+            <Setter Property="Margin" Value="4,0,0,6"/>
         </Style>
 
-        <Style x:Key="FieldLabel" TargetType="TextBlock">
+        <Style x:Key="RowLabel" TargetType="TextBlock">
             <Setter Property="FontSize" Value="12.5"/>
-            <Setter Property="Foreground" Value="{DynamicResource SecondaryTextBrush}"/>
+            <Setter Property="Foreground" Value="{DynamicResource PrimaryTextBrush}"/>
             <Setter Property="VerticalAlignment" Value="Center"/>
+        </Style>
+
+        <Style x:Key="RowHint" TargetType="TextBlock">
+            <Setter Property="FontSize" Value="11"/>
+            <Setter Property="Foreground" Value="{DynamicResource SecondaryTextBrush}"/>
+            <Setter Property="TextWrapping" Value="Wrap"/>
         </Style>
 
         <Style x:Key="HintText" TargetType="TextBlock">
@@ -43,7 +51,203 @@
             <Setter Property="TextWrapping" Value="Wrap"/>
         </Style>
 
-        <!-- Modern themed ScrollBar (adapts to Dark & Light) -->
+        <Style x:Key="RowDivider" TargetType="Border">
+            <Setter Property="Height" Value="1"/>
+            <Setter Property="Margin" Value="14,0"/>
+            <Setter Property="Background" Value="{DynamicResource DividerBrush}"/>
+        </Style>
+
+        <!-- Sidebar navigation item -->
+        <Style x:Key="SidebarNavItem" TargetType="RadioButton">
+            <Setter Property="Height" Value="32"/>
+            <Setter Property="Margin" Value="0,1"/>
+            <Setter Property="Padding" Value="10,0"/>
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="Foreground" Value="{DynamicResource PrimaryTextBrush}"/>
+            <Setter Property="FontSize" Value="12.5"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="RadioButton">
+                        <Border x:Name="NavBorder"
+                                Background="{TemplateBinding Background}"
+                                CornerRadius="5"
+                                Padding="{TemplateBinding Padding}">
+                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                <Path x:Name="NavIcon"
+                                      Width="14" Height="14"
+                                      Stretch="Uniform"
+                                      Margin="0,0,9,0"
+                                      VerticalAlignment="Center"
+                                      Fill="{DynamicResource SecondaryTextBrush}"
+                                      Data="{Binding Tag, RelativeSource={RelativeSource TemplatedParent}}"/>
+                                <ContentPresenter VerticalAlignment="Center"/>
+                            </StackPanel>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="NavBorder" Property="Background" Value="{DynamicResource HoverSurfaceBrush}"/>
+                            </Trigger>
+                            <Trigger Property="IsChecked" Value="True">
+                                <Setter TargetName="NavBorder" Property="Background" Value="{DynamicResource SidebarSelectedBrush}"/>
+                                <Setter TargetName="NavIcon" Property="Fill" Value="{DynamicResource AccentBrush}"/>
+                                <Setter Property="FontWeight" Value="SemiBold"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- macOS Toggle Switch (CheckBox) -->
+        <Style x:Key="MacToggleSwitch" TargetType="CheckBox">
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="CheckBox">
+                        <Grid Width="34" Height="19" Background="Transparent">
+                            <Border x:Name="Track"
+                                    CornerRadius="9.5"
+                                    Background="{DynamicResource SwitchOffBrush}"/>
+                            <Border x:Name="Thumb"
+                                    Width="15" Height="15"
+                                    CornerRadius="7.5"
+                                    HorizontalAlignment="Left"
+                                    VerticalAlignment="Center"
+                                    Margin="2,0,0,0"
+                                    Background="{DynamicResource SwitchThumbBrush}">
+                                <Border.Effect>
+                                    <DropShadowEffect BlurRadius="3" ShadowDepth="1" Opacity="0.22" Color="#000000"/>
+                                </Border.Effect>
+                            </Border>
+                        </Grid>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsChecked" Value="True">
+                                <Setter TargetName="Track" Property="Background" Value="{DynamicResource AccentBrush}"/>
+                                <Setter TargetName="Thumb" Property="HorizontalAlignment" Value="Right"/>
+                                <Setter TargetName="Thumb" Property="Margin" Value="0,0,2,0"/>
+                            </Trigger>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Track" Property="Opacity" Value="0.9"/>
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter Property="Opacity" Value="0.5"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- Segmented Control RadioButton -->
+        <Style x:Key="SegmentedRadioButton" TargetType="RadioButton">
+            <Setter Property="Foreground" Value="{DynamicResource SecondaryTextBrush}"/>
+            <Setter Property="FontSize" Value="12"/>
+            <Setter Property="Padding" Value="12,4"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="RadioButton">
+                        <Border x:Name="SegBorder"
+                                Background="Transparent"
+                                BorderBrush="Transparent"
+                                BorderThickness="1"
+                                CornerRadius="4"
+                                Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter Property="Foreground" Value="{DynamicResource PrimaryTextBrush}"/>
+                            </Trigger>
+                            <Trigger Property="IsChecked" Value="True">
+                                <Setter TargetName="SegBorder" Property="Background" Value="{DynamicResource SegmentedSelectedBrush}"/>
+                                <Setter TargetName="SegBorder" Property="BorderBrush" Value="{DynamicResource BorderBrushColor}"/>
+                                <Setter Property="Foreground" Value="{DynamicResource PrimaryTextBrush}"/>
+                                <Setter Property="FontWeight" Value="SemiBold"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- macOS-style Slider -->
+        <Style x:Key="MacSliderThumb" TargetType="Thumb">
+            <Setter Property="OverridesDefaultStyle" Value="True"/>
+            <Setter Property="Width" Value="14"/>
+            <Setter Property="Height" Value="14"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Thumb">
+                        <Ellipse Fill="{DynamicResource SwitchThumbBrush}"
+                                 Stroke="{DynamicResource BorderBrushColor}"
+                                 StrokeThickness="1">
+                            <Ellipse.Effect>
+                                <DropShadowEffect BlurRadius="3" ShadowDepth="1" Opacity="0.2" Color="#000000"/>
+                            </Ellipse.Effect>
+                        </Ellipse>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style x:Key="MacSliderDecreaseButton" TargetType="RepeatButton">
+            <Setter Property="OverridesDefaultStyle" Value="True"/>
+            <Setter Property="Focusable" Value="False"/>
+            <Setter Property="IsTabStop" Value="False"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="RepeatButton">
+                        <Border Height="4" CornerRadius="2" Background="{DynamicResource AccentBrush}" VerticalAlignment="Center"/>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style x:Key="MacSliderIncreaseButton" TargetType="RepeatButton">
+            <Setter Property="OverridesDefaultStyle" Value="True"/>
+            <Setter Property="Focusable" Value="False"/>
+            <Setter Property="IsTabStop" Value="False"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="RepeatButton">
+                        <Border Height="4" CornerRadius="2" Background="{DynamicResource SwitchOffBrush}" VerticalAlignment="Center"/>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style x:Key="MacSlider" TargetType="Slider">
+            <Setter Property="Focusable" Value="False"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Slider">
+                        <Grid Height="20" VerticalAlignment="Center">
+                            <Track x:Name="PART_Track">
+                                <Track.DecreaseRepeatButton>
+                                    <RepeatButton Style="{StaticResource MacSliderDecreaseButton}" Command="Slider.DecreaseLarge"/>
+                                </Track.DecreaseRepeatButton>
+                                <Track.Thumb>
+                                    <Thumb Style="{StaticResource MacSliderThumb}"/>
+                                </Track.Thumb>
+                                <Track.IncreaseRepeatButton>
+                                    <RepeatButton Style="{StaticResource MacSliderIncreaseButton}" Command="Slider.IncreaseLarge"/>
+                                </Track.IncreaseRepeatButton>
+                            </Track>
+                        </Grid>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- Modern themed ScrollBar -->
         <Style x:Key="SettingsScrollBarThumb" TargetType="Thumb">
             <Setter Property="OverridesDefaultStyle" Value="True"/>
             <Setter Property="IsTabStop" Value="False"/>
@@ -52,7 +256,7 @@
                     <ControlTemplate TargetType="Thumb">
                         <Border x:Name="ThumbBorder"
                                 Background="{DynamicResource ScrollThumbBrush}"
-                                CornerRadius="4"
+                                CornerRadius="3"
                                 Margin="2,2"/>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsMouseOver" Value="True">
@@ -83,9 +287,9 @@
 
         <Style x:Key="SettingsScrollBar" TargetType="ScrollBar">
             <Setter Property="Stylus.IsFlicksEnabled" Value="False"/>
-            <Setter Property="Width" Value="10"/>
-            <Setter Property="MinWidth" Value="10"/>
-            <Setter Property="Background" Value="{DynamicResource ScrollTrackBrush}"/>
+            <Setter Property="Width" Value="9"/>
+            <Setter Property="MinWidth" Value="9"/>
+            <Setter Property="Background" Value="Transparent"/>
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="ScrollBar">
@@ -133,7 +337,7 @@
             </Setter>
         </Style>
 
-        <!-- Modern themed ComboBox -->
+        <!-- Modern themed ComboBox (5px radius) -->
         <ControlTemplate x:Key="ComboBoxToggleTemplate" TargetType="ToggleButton">
             <Border x:Name="MainBorder"
                     Background="{DynamicResource InputBackgroundBrush}"
@@ -143,10 +347,10 @@
                 <Grid>
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*"/>
-                        <ColumnDefinition Width="26"/>
+                        <ColumnDefinition Width="24"/>
                     </Grid.ColumnDefinitions>
                     <Path Grid.Column="1"
-                          Width="9" Height="6"
+                          Width="8" Height="5"
                           Stretch="Uniform"
                           HorizontalAlignment="Center"
                           VerticalAlignment="Center"
@@ -164,7 +368,7 @@
         <Style x:Key="ThemedComboBoxItem" TargetType="ComboBoxItem">
             <Setter Property="Foreground" Value="{DynamicResource PrimaryTextBrush}"/>
             <Setter Property="Background" Value="Transparent"/>
-            <Setter Property="Padding" Value="10,6"/>
+            <Setter Property="Padding" Value="10,5"/>
             <Setter Property="Cursor" Value="Hand"/>
             <Setter Property="Template">
                 <Setter.Value>
@@ -194,7 +398,7 @@
             <Setter Property="Background" Value="{DynamicResource InputBackgroundBrush}"/>
             <Setter Property="BorderBrush" Value="{DynamicResource BorderBrushColor}"/>
             <Setter Property="FontSize" Value="12.5"/>
-            <Setter Property="Height" Value="31"/>
+            <Setter Property="Height" Value="28"/>
             <Setter Property="SnapsToDevicePixels" Value="True"/>
             <Setter Property="ItemContainerStyle" Value="{StaticResource ThemedComboBoxItem}"/>
             <Setter Property="Template">
@@ -209,7 +413,7 @@
                                               Content="{TemplateBinding SelectionBoxItem}"
                                               ContentTemplate="{TemplateBinding SelectionBoxItemTemplate}"
                                               ContentTemplateSelector="{TemplateBinding ItemTemplateSelector}"
-                                              Margin="10,0,28,0"
+                                              Margin="10,0,26,0"
                                               VerticalAlignment="Center"
                                               HorizontalAlignment="Left"/>
                             <Popup Placement="Bottom"
@@ -223,7 +427,7 @@
                                         Background="{DynamicResource ComboPopupBackgroundBrush}"
                                         BorderBrush="{DynamicResource BorderBrushColor}"
                                         BorderThickness="1"
-                                        CornerRadius="6"
+                                        CornerRadius="5"
                                         Padding="0,3">
                                     <ScrollViewer Style="{StaticResource SettingsScrollViewer}"
                                                   VerticalScrollBarVisibility="Auto">
@@ -237,14 +441,17 @@
             </Setter>
         </Style>
 
+        <!-- TextBox & PasswordBox (5px radius) -->
         <Style x:Key="ThemedTextBox" TargetType="TextBox">
             <Setter Property="Background" Value="{DynamicResource InputBackgroundBrush}"/>
             <Setter Property="Foreground" Value="{DynamicResource PrimaryTextBrush}"/>
             <Setter Property="BorderBrush" Value="{DynamicResource BorderBrushColor}"/>
             <Setter Property="CaretBrush" Value="{DynamicResource PrimaryTextBrush}"/>
             <Setter Property="BorderThickness" Value="1"/>
-            <Setter Property="Padding" Value="8,6"/>
+            <Setter Property="Padding" Value="8,4"/>
+            <Setter Property="Height" Value="28"/>
             <Setter Property="FontSize" Value="12.5"/>
+            <Setter Property="VerticalContentAlignment" Value="Center"/>
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="TextBox">
@@ -252,7 +459,9 @@
                                 BorderBrush="{TemplateBinding BorderBrush}"
                                 BorderThickness="{TemplateBinding BorderThickness}"
                                 CornerRadius="5">
-                            <ScrollViewer x:Name="PART_ContentHost" Margin="{TemplateBinding Padding}"/>
+                            <ScrollViewer x:Name="PART_ContentHost"
+                                          Margin="{TemplateBinding Padding}"
+                                          VerticalAlignment="Center"/>
                         </Border>
                     </ControlTemplate>
                 </Setter.Value>
@@ -265,8 +474,10 @@
             <Setter Property="BorderBrush" Value="{DynamicResource BorderBrushColor}"/>
             <Setter Property="CaretBrush" Value="{DynamicResource PrimaryTextBrush}"/>
             <Setter Property="BorderThickness" Value="1"/>
-            <Setter Property="Padding" Value="8,6"/>
+            <Setter Property="Padding" Value="8,4"/>
+            <Setter Property="Height" Value="28"/>
             <Setter Property="FontSize" Value="12.5"/>
+            <Setter Property="VerticalContentAlignment" Value="Center"/>
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="PasswordBox">
@@ -274,20 +485,23 @@
                                 BorderBrush="{TemplateBinding BorderBrush}"
                                 BorderThickness="{TemplateBinding BorderThickness}"
                                 CornerRadius="5">
-                            <ScrollViewer x:Name="PART_ContentHost" Margin="{TemplateBinding Padding}"/>
+                            <ScrollViewer x:Name="PART_ContentHost"
+                                          Margin="{TemplateBinding Padding}"
+                                          VerticalAlignment="Center"/>
                         </Border>
                     </ControlTemplate>
                 </Setter.Value>
             </Setter>
         </Style>
 
+        <!-- Buttons (5px radius) -->
         <Style x:Key="SecondaryButton" TargetType="Button">
             <Setter Property="Background" Value="{DynamicResource InputBackgroundBrush}"/>
             <Setter Property="Foreground" Value="{DynamicResource PrimaryTextBrush}"/>
             <Setter Property="BorderBrush" Value="{DynamicResource BorderBrushColor}"/>
             <Setter Property="BorderThickness" Value="1"/>
-            <Setter Property="Padding" Value="12,6"/>
-            <Setter Property="FontSize" Value="12.5"/>
+            <Setter Property="Padding" Value="12,5"/>
+            <Setter Property="FontSize" Value="12"/>
             <Setter Property="Cursor" Value="Hand"/>
             <Setter Property="Template">
                 <Setter.Value>
@@ -304,6 +518,9 @@
                             <Trigger Property="IsMouseOver" Value="True">
                                 <Setter TargetName="Border" Property="Background" Value="{DynamicResource HoverSurfaceBrush}"/>
                             </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="Border" Property="Background" Value="{DynamicResource PressedSurfaceBrush}"/>
+                            </Trigger>
                             <Trigger Property="IsEnabled" Value="False">
                                 <Setter Property="Opacity" Value="0.5"/>
                             </Trigger>
@@ -317,8 +534,8 @@
             <Setter Property="Background" Value="{DynamicResource AccentBrush}"/>
             <Setter Property="Foreground" Value="#FFFFFF"/>
             <Setter Property="BorderThickness" Value="0"/>
-            <Setter Property="Padding" Value="14,7"/>
-            <Setter Property="FontSize" Value="12.5"/>
+            <Setter Property="Padding" Value="14,5"/>
+            <Setter Property="FontSize" Value="12"/>
             <Setter Property="FontWeight" Value="SemiBold"/>
             <Setter Property="Cursor" Value="Hand"/>
             <Setter Property="Template">
@@ -342,374 +559,825 @@
                 </Setter.Value>
             </Setter>
         </Style>
+
+        <Style x:Key="IconButton" TargetType="Button">
+            <Setter Property="Width" Value="28"/>
+            <Setter Property="Height" Value="28"/>
+            <Setter Property="Background" Value="{DynamicResource InputBackgroundBrush}"/>
+            <Setter Property="Foreground" Value="{DynamicResource SecondaryTextBrush}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource BorderBrushColor}"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Border"
+                                Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}"
+                                CornerRadius="5">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Border" Property="Background" Value="{DynamicResource HoverSurfaceBrush}"/>
+                                <Setter Property="Foreground" Value="{DynamicResource PrimaryTextBrush}"/>
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter Property="Opacity" Value="0.45"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style x:Key="DangerIconButton" TargetType="Button">
+            <Setter Property="Width" Value="26"/>
+            <Setter Property="Height" Value="26"/>
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="Foreground" Value="{DynamicResource SecondaryTextBrush}"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Border"
+                                Background="{TemplateBinding Background}"
+                                CornerRadius="5">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Border" Property="Background" Value="{DynamicResource DangerHoverBrush}"/>
+                                <Setter Property="Foreground" Value="{DynamicResource ErrorBrush}"/>
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter Property="Opacity" Value="0.4"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
     </Window.Resources>
 
     <Grid>
-        <Grid.RowDefinitions>
-            <RowDefinition Height="*"/>
-            <RowDefinition Height="Auto"/>
-        </Grid.RowDefinitions>
+        <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="168"/>
+            <ColumnDefinition Width="*"/>
+        </Grid.ColumnDefinitions>
 
-        <ScrollViewer x:Name="SettingsScrollViewerControl"
-                      Grid.Row="0"
-                      Style="{StaticResource SettingsScrollViewer}"
-                      VerticalScrollBarVisibility="Auto"
-                      Padding="18,16,14,6">
+        <!-- Left Sidebar -->
+        <Border Grid.Column="0"
+                Background="{DynamicResource SidebarBackgroundBrush}"
+                BorderBrush="{DynamicResource DividerBrush}"
+                BorderThickness="0,0,1,0"
+                Padding="10,16">
             <StackPanel>
-                <!-- Section 1: General & Trigger -->
-                <Border Style="{StaticResource SectionCard}">
-                    <StackPanel>
-                        <TextBlock Style="{StaticResource SectionHeader}" Text="{DynamicResource Str_SectionGeneral}"/>
+                <RadioButton x:Name="NavGeneralRadio"
+                             GroupName="SettingsNav"
+                             Style="{StaticResource SidebarNavItem}"
+                             Tag="{StaticResource GeneralIcon}"
+                             Content="{DynamicResource Str_SectionGeneral}"
+                             IsChecked="True"
+                             Checked="NavRadio_Checked"/>
+                <RadioButton x:Name="NavLlmRadio"
+                             GroupName="SettingsNav"
+                             Style="{StaticResource SidebarNavItem}"
+                             Tag="{StaticResource LlmIcon}"
+                             Content="{DynamicResource Str_SectionLlm}"
+                             Checked="NavRadio_Checked"/>
+                <RadioButton x:Name="NavDictionaryRadio"
+                             GroupName="SettingsNav"
+                             Style="{StaticResource SidebarNavItem}"
+                             Tag="{StaticResource DictionaryIcon}"
+                             Content="{DynamicResource Str_SectionDictionary}"
+                             Checked="NavRadio_Checked"/>
+                <RadioButton x:Name="NavAppearanceRadio"
+                             GroupName="SettingsNav"
+                             Style="{StaticResource SidebarNavItem}"
+                             Tag="{StaticResource AppearanceIcon}"
+                             Content="{DynamicResource Str_SectionAppearance}"
+                             Checked="NavRadio_Checked"/>
+                <RadioButton x:Name="NavUpdatesRadio"
+                             GroupName="SettingsNav"
+                             Style="{StaticResource SidebarNavItem}"
+                             Tag="{StaticResource UpdateIcon}"
+                             Content="{DynamicResource Str_SectionUpdates}"
+                             Checked="NavRadio_Checked"/>
+            </StackPanel>
+        </Border>
 
-                        <CheckBox x:Name="LaunchAtStartupCheck"
-                                  Foreground="{DynamicResource PrimaryTextBrush}"
-                                  Content="{DynamicResource Str_LaunchAtStartup}"
-                                  Margin="0,0,0,12"/>
+        <!-- Right Content Pane -->
+        <Grid Grid.Column="1">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="*"/>
+                <RowDefinition Height="Auto"/>
+            </Grid.RowDefinitions>
 
-                        <Grid Margin="0,0,0,10">
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="120"/>
-                                <ColumnDefinition Width="*"/>
-                            </Grid.ColumnDefinitions>
-                            <TextBlock Grid.Column="0" Style="{StaticResource FieldLabel}" Text="{DynamicResource Str_TriggerButton}"/>
-                            <StackPanel Grid.Column="1" Orientation="Horizontal">
-                                <RadioButton x:Name="BackSideRadio"
-                                             GroupName="TriggerButton"
-                                             Foreground="{DynamicResource PrimaryTextBrush}"
-                                             Content="{DynamicResource Str_SideButtonBack}"
-                                             Margin="0,0,16,0"/>
-                                <RadioButton x:Name="ForwardSideRadio"
-                                             GroupName="TriggerButton"
-                                             Foreground="{DynamicResource PrimaryTextBrush}"
-                                             Content="{DynamicResource Str_SideButtonForward}"/>
+            <TextBlock x:Name="PageTitleText"
+                       Grid.Row="0"
+                       FontSize="16"
+                       FontWeight="SemiBold"
+                       Foreground="{DynamicResource PrimaryTextBrush}"
+                       Margin="20,16,20,8"
+                       Text="{DynamicResource Str_SectionGeneral}"/>
+
+            <ScrollViewer x:Name="SettingsScrollViewerControl"
+                          Grid.Row="1"
+                          Style="{StaticResource SettingsScrollViewer}"
+                          VerticalScrollBarVisibility="Auto"
+                          Padding="20,4,16,12">
+                <Grid>
+                    <!-- Page 0: General & Language -->
+                    <StackPanel x:Name="PageGeneral" Visibility="Visible">
+                        <Border Style="{StaticResource SectionCard}">
+                            <StackPanel>
+                                <Grid MinHeight="40" Margin="14,6">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Grid.Column="0" Style="{StaticResource RowLabel}" Text="{DynamicResource Str_LaunchAtStartup}"/>
+                                    <CheckBox x:Name="LaunchAtStartupCheck"
+                                              Grid.Column="1"
+                                              Style="{StaticResource MacToggleSwitch}"/>
+                                </Grid>
+
+                                <Border Style="{StaticResource RowDivider}"/>
+
+                                <Grid MinHeight="42" Margin="14,6">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Grid.Column="0" Style="{StaticResource RowLabel}" Text="{DynamicResource Str_TriggerButton}"/>
+                                    <Border Grid.Column="1"
+                                            Background="{DynamicResource InputBackgroundBrush}"
+                                            BorderBrush="{DynamicResource BorderBrushColor}"
+                                            BorderThickness="1"
+                                            CornerRadius="5"
+                                            Padding="2">
+                                        <StackPanel Orientation="Horizontal">
+                                            <RadioButton x:Name="BackSideRadio"
+                                                         GroupName="TriggerButton"
+                                                         Style="{StaticResource SegmentedRadioButton}"
+                                                         Content="{DynamicResource Str_SideButtonBack}"/>
+                                            <RadioButton x:Name="ForwardSideRadio"
+                                                         GroupName="TriggerButton"
+                                                         Style="{StaticResource SegmentedRadioButton}"
+                                                         Content="{DynamicResource Str_SideButtonForward}"/>
+                                        </StackPanel>
+                                    </Border>
+                                </Grid>
+
+                                <Border Style="{StaticResource RowDivider}"/>
+
+                                <Grid MinHeight="44" Margin="14,7">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,12,0">
+                                        <TextBlock Style="{StaticResource RowLabel}" Text="{DynamicResource Str_SmartIntercept}"/>
+                                        <TextBlock Style="{StaticResource RowHint}" Text="{DynamicResource Str_SmartInterceptHint}" Margin="0,2,0,0"/>
+                                    </StackPanel>
+                                    <CheckBox x:Name="SmartInterceptCheck"
+                                              Grid.Column="1"
+                                              Style="{StaticResource MacToggleSwitch}"/>
+                                </Grid>
                             </StackPanel>
-                        </Grid>
+                        </Border>
 
-                        <CheckBox x:Name="SmartInterceptCheck"
-                                  Foreground="{DynamicResource PrimaryTextBrush}"
-                                  Content="{DynamicResource Str_SmartIntercept}"/>
-                    </StackPanel>
-                </Border>
+                        <TextBlock Style="{StaticResource SectionGroupLabel}" Text="{DynamicResource Str_SectionLanguage}"/>
+                        <Border Style="{StaticResource SectionCard}">
+                            <StackPanel>
+                                <Grid MinHeight="40" Margin="14,6">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="120"/>
+                                        <ColumnDefinition Width="*"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Grid.Column="0" Style="{StaticResource RowLabel}" Text="{DynamicResource Str_MyLanguage}"/>
+                                    <ComboBox x:Name="MyLanguageCombo"
+                                              Grid.Column="1"
+                                              Width="190"
+                                              HorizontalAlignment="Right"
+                                              Style="{StaticResource ThemedComboBox}"
+                                              DisplayMemberPath="Name"
+                                              SelectedValuePath="Code"
+                                              SelectionChanged="LanguageCombo_SelectionChanged"/>
+                                </Grid>
 
-                <!-- Section 2: Language Settings -->
-                <Border Style="{StaticResource SectionCard}">
-                    <StackPanel>
-                        <TextBlock Style="{StaticResource SectionHeader}" Text="{DynamicResource Str_SectionLanguage}"/>
+                                <Border Style="{StaticResource RowDivider}"/>
 
-                        <Grid Margin="0,0,0,10">
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="120"/>
-                                <ColumnDefinition Width="*"/>
-                            </Grid.ColumnDefinitions>
-                            <TextBlock Grid.Column="0" Style="{StaticResource FieldLabel}" Text="{DynamicResource Str_MyLanguage}"/>
-                            <ComboBox x:Name="MyLanguageCombo"
-                                      Grid.Column="1"
-                                      Style="{StaticResource ThemedComboBox}"
-                                      DisplayMemberPath="Name"
-                                      SelectedValuePath="Code"
-                                      SelectionChanged="LanguageCombo_SelectionChanged"/>
-                        </Grid>
+                                <Grid MinHeight="40" Margin="14,6">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="120"/>
+                                        <ColumnDefinition Width="*"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Grid.Column="0" Style="{StaticResource RowLabel}" Text="{DynamicResource Str_SecondLanguage}"/>
+                                    <ComboBox x:Name="SecondLanguageCombo"
+                                              Grid.Column="1"
+                                              Width="190"
+                                              HorizontalAlignment="Right"
+                                              Style="{StaticResource ThemedComboBox}"
+                                              DisplayMemberPath="Name"
+                                              SelectedValuePath="Code"
+                                              SelectionChanged="LanguageCombo_SelectionChanged"/>
+                                </Grid>
 
-                        <Grid Margin="0,0,0,10">
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="120"/>
-                                <ColumnDefinition Width="*"/>
-                            </Grid.ColumnDefinitions>
-                            <TextBlock Grid.Column="0" Style="{StaticResource FieldLabel}" Text="{DynamicResource Str_SecondLanguage}"/>
-                            <ComboBox x:Name="SecondLanguageCombo"
-                                      Grid.Column="1"
-                                      Style="{StaticResource ThemedComboBox}"
-                                      DisplayMemberPath="Name"
-                                      SelectedValuePath="Code"
-                                      SelectionChanged="LanguageCombo_SelectionChanged"/>
-                        </Grid>
+                                <Border Style="{StaticResource RowDivider}"/>
 
-                        <Border Background="{DynamicResource InputBackgroundBrush}"
-                                CornerRadius="4"
-                                Padding="10,7">
-                            <TextBlock x:Name="RoutePreviewText"
-                                       Style="{StaticResource HintText}"/>
+                                <Grid MinHeight="38" Margin="14,6">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto"/>
+                                        <ColumnDefinition Width="*"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Grid.Column="0" Style="{StaticResource RowLabel}" Text="{DynamicResource Str_RouteLabel}"/>
+                                    <TextBlock x:Name="RoutePreviewText"
+                                               Grid.Column="1"
+                                               Style="{StaticResource HintText}"
+                                               HorizontalAlignment="Right"
+                                               VerticalAlignment="Center"
+                                               Margin="12,0,0,0"/>
+                                </Grid>
+                            </StackPanel>
                         </Border>
                     </StackPanel>
-                </Border>
 
-                <!-- Section 3: LLM Configuration -->
-                <Border Style="{StaticResource SectionCard}">
-                    <StackPanel>
-                        <TextBlock Style="{StaticResource SectionHeader}" Text="{DynamicResource Str_SectionLlm}"/>
+                    <!-- Page 1: LLM -->
+                    <StackPanel x:Name="PageLlm" Visibility="Collapsed">
+                        <TextBlock Style="{StaticResource SectionGroupLabel}" Text="{DynamicResource Str_LlmGroupHeader}"/>
+                        <Border Style="{StaticResource SectionCard}">
+                            <StackPanel>
+                                <Grid MinHeight="40" Margin="14,6">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="96"/>
+                                        <ColumnDefinition Width="*"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Grid.Column="0" Style="{StaticResource RowLabel}" Text="{DynamicResource Str_ProviderPreset}"/>
+                                    <ComboBox x:Name="ProviderCombo"
+                                              Grid.Column="1"
+                                              Style="{StaticResource ThemedComboBox}"
+                                              DisplayMemberPath="DisplayName"
+                                              SelectedValuePath="Id"
+                                              SelectionChanged="ProviderCombo_SelectionChanged"/>
+                                </Grid>
 
-                        <Grid Margin="0,0,0,10">
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="120"/>
-                                <ColumnDefinition Width="*"/>
-                            </Grid.ColumnDefinitions>
-                            <TextBlock Grid.Column="0" Style="{StaticResource FieldLabel}" Text="{DynamicResource Str_ProviderPreset}"/>
-                            <ComboBox x:Name="ProviderCombo"
-                                      Grid.Column="1"
-                                      Style="{StaticResource ThemedComboBox}"
-                                      DisplayMemberPath="DisplayName"
-                                      SelectedValuePath="Id"
-                                      SelectionChanged="ProviderCombo_SelectionChanged"/>
-                        </Grid>
+                                <Border Style="{StaticResource RowDivider}"/>
 
-                        <Grid Margin="0,0,0,10">
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="120"/>
-                                <ColumnDefinition Width="*"/>
-                            </Grid.ColumnDefinitions>
-                            <TextBlock Grid.Column="0" Style="{StaticResource FieldLabel}" Text="{DynamicResource Str_ApiBaseUrl}"/>
-                            <TextBox x:Name="BaseUrlTextBox"
-                                     Grid.Column="1"
-                                     Style="{StaticResource ThemedTextBox}"
-                                     TextChanged="CustomApiField_Changed"/>
-                        </Grid>
+                                <Grid MinHeight="40" Margin="14,6">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="96"/>
+                                        <ColumnDefinition Width="*"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Grid.Column="0" Style="{StaticResource RowLabel}" Text="{DynamicResource Str_ApiBaseUrl}"/>
+                                    <TextBox x:Name="BaseUrlTextBox"
+                                             Grid.Column="1"
+                                             Style="{StaticResource ThemedTextBox}"
+                                             TextChanged="CustomApiField_Changed"/>
+                                </Grid>
 
-                        <Grid Margin="0,0,0,10">
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="120"/>
-                                <ColumnDefinition Width="*"/>
-                            </Grid.ColumnDefinitions>
-                            <TextBlock Grid.Column="0" Style="{StaticResource FieldLabel}" Text="{DynamicResource Str_ModelName}"/>
-                            <TextBox x:Name="ModelNameTextBox"
-                                     Grid.Column="1"
-                                     Style="{StaticResource ThemedTextBox}"
-                                     TextChanged="CustomApiField_Changed"/>
-                        </Grid>
+                                <Border Style="{StaticResource RowDivider}"/>
 
-                        <Grid Margin="0,0,0,10">
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="120"/>
-                                <ColumnDefinition Width="*"/>
-                                <ColumnDefinition Width="Auto"/>
-                            </Grid.ColumnDefinitions>
-                            <TextBlock Grid.Column="0" Style="{StaticResource FieldLabel}" Text="{DynamicResource Str_ApiKey}"/>
-                            <Grid Grid.Column="1">
-                                <PasswordBox x:Name="ApiKeyPasswordBox"
-                                             Style="{StaticResource ThemedPasswordBox}"
-                                             PasswordChanged="ApiKeyPasswordBox_PasswordChanged"/>
-                                <TextBox x:Name="ApiKeyPlainTextBox"
-                                         Style="{StaticResource ThemedTextBox}"
-                                         Visibility="Collapsed"
-                                         TextChanged="ApiKeyPlainTextBox_TextChanged"/>
+                                <Grid MinHeight="40" Margin="14,6">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="96"/>
+                                        <ColumnDefinition Width="*"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Grid.Column="0" Style="{StaticResource RowLabel}" Text="{DynamicResource Str_ModelName}"/>
+                                    <TextBox x:Name="ModelNameTextBox"
+                                             Grid.Column="1"
+                                             Style="{StaticResource ThemedTextBox}"
+                                             TextChanged="CustomApiField_Changed"/>
+                                </Grid>
+
+                                <Border Style="{StaticResource RowDivider}"/>
+
+                                <Grid MinHeight="40" Margin="14,6">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="96"/>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Grid.Column="0" Style="{StaticResource RowLabel}" Text="{DynamicResource Str_ApiKey}"/>
+                                    <Grid Grid.Column="1">
+                                        <PasswordBox x:Name="ApiKeyPasswordBox"
+                                                     Style="{StaticResource ThemedPasswordBox}"
+                                                     PasswordChanged="ApiKeyPasswordBox_PasswordChanged"/>
+                                        <TextBox x:Name="ApiKeyPlainTextBox"
+                                                 Style="{StaticResource ThemedTextBox}"
+                                                 Visibility="Collapsed"
+                                                 TextChanged="ApiKeyPlainTextBox_TextChanged"/>
+                                    </Grid>
+                                    <Button x:Name="ToggleApiKeyButton"
+                                            Grid.Column="2"
+                                            Style="{StaticResource IconButton}"
+                                            Margin="6,0,0,0"
+                                            ToolTip="{DynamicResource Str_ToggleApiKeyTip}"
+                                            Click="ToggleApiKeyButton_Click">
+                                        <Path x:Name="ApiKeyEyePath"
+                                              Width="14" Height="14"
+                                              Stretch="Uniform"
+                                              Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
+                                              Data="{StaticResource EyeIcon}"/>
+                                    </Button>
+                                </Grid>
+
+                                <Border Style="{StaticResource RowDivider}"/>
+
+                                <Grid MinHeight="42" Margin="14,6">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock x:Name="TestResultText"
+                                               Grid.Column="0"
+                                               FontSize="12"
+                                               VerticalAlignment="Center"
+                                               TextWrapping="Wrap"
+                                               Margin="0,0,12,0"/>
+                                    <Button x:Name="TestConnectionButton"
+                                            Grid.Column="1"
+                                            Style="{StaticResource SecondaryButton}"
+                                            Content="{DynamicResource Str_TestConnection}"
+                                            Click="TestConnectionButton_Click"/>
+                                </Grid>
+                            </StackPanel>
+                        </Border>
+                    </StackPanel>
+
+                    <!-- Page 2: Dictionary -->
+                    <StackPanel x:Name="PageDictionary" Visibility="Collapsed">
+                        <Border Style="{StaticResource SectionCard}">
+                            <Grid MinHeight="40" Margin="14,6">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Grid.Column="0" Style="{StaticResource RowLabel}" Text="{DynamicResource Str_UseOfflineDict}"/>
+                                <CheckBox x:Name="UseOfflineDictCheck"
+                                          Grid.Column="1"
+                                          Style="{StaticResource MacToggleSwitch}"/>
                             </Grid>
-                            <Button x:Name="ToggleApiKeyButton"
-                                    Grid.Column="2"
-                                    Style="{StaticResource SecondaryButton}"
-                                    Margin="6,0,0,0"
-                                    Padding="8,6"
-                                    ToolTip="{DynamicResource Str_ToggleApiKeyTip}"
-                                    Click="ToggleApiKeyButton_Click">
-                                <Path x:Name="ApiKeyEyePath"
-                                      Width="14" Height="14"
-                                      Stretch="Uniform"
-                                      Fill="{DynamicResource SecondaryTextBrush}"
-                                      Data="{StaticResource EyeIcon}"/>
-                            </Button>
-                        </Grid>
-
-                        <StackPanel Orientation="Horizontal" Margin="120,2,0,0">
-                            <Button x:Name="TestConnectionButton"
-                                    Style="{StaticResource SecondaryButton}"
-                                    Content="{DynamicResource Str_TestConnection}"
-                                    Click="TestConnectionButton_Click"/>
-                            <TextBlock x:Name="TestResultText"
-                                       VerticalAlignment="Center"
-                                       Margin="10,0,0,0"
-                                       FontSize="12"
-                                       TextWrapping="Wrap"
-                                       MaxWidth="240"/>
-                        </StackPanel>
-                    </StackPanel>
-                </Border>
-
-                <!-- Section 4: Appearance & Dictionary -->
-                <Border Style="{StaticResource SectionCard}">
-                    <StackPanel>
-                        <TextBlock Style="{StaticResource SectionHeader}" Text="{DynamicResource Str_SectionAppearance}"/>
-
-                        <Grid Margin="0,0,0,10">
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="120"/>
-                                <ColumnDefinition Width="*"/>
-                                <ColumnDefinition Width="48"/>
-                            </Grid.ColumnDefinitions>
-                            <TextBlock Grid.Column="0" Style="{StaticResource FieldLabel}" Text="{DynamicResource Str_FontSize}"/>
-                            <Slider x:Name="FontSizeSlider"
-                                    Grid.Column="1"
-                                    Minimum="11"
-                                    Maximum="18"
-                                    TickFrequency="1"
-                                    IsSnapToTickEnabled="True"
-                                    VerticalAlignment="Center"
-                                    ValueChanged="FontSizeSlider_ValueChanged"/>
-                            <TextBlock x:Name="FontSizeValueText"
-                                       Grid.Column="2"
-                                       HorizontalAlignment="Right"
-                                       VerticalAlignment="Center"
-                                       Text="12 px"/>
-                        </Grid>
-
-                        <Border Background="{DynamicResource InputBackgroundBrush}"
-                                CornerRadius="5"
-                                Padding="10,7"
-                                Margin="120,0,0,12">
-                            <TextBlock x:Name="FontPreviewText"
-                                       Foreground="{DynamicResource PrimaryTextBrush}"
-                                       Text="{DynamicResource Str_FontPreview}"/>
                         </Border>
 
-                        <Grid Margin="0,0,0,12">
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="120"/>
-                                <ColumnDefinition Width="*"/>
-                            </Grid.ColumnDefinitions>
-                            <TextBlock Grid.Column="0" Style="{StaticResource FieldLabel}" Text="{DynamicResource Str_Theme}"/>
-                            <ComboBox x:Name="ThemeCombo"
-                                      Grid.Column="1"
-                                      Style="{StaticResource ThemedComboBox}"
-                                      DisplayMemberPath="Name"
-                                      SelectedValuePath="Mode"/>
-                        </Grid>
-
-                        <CheckBox x:Name="UseOfflineDictCheck"
-                                  Foreground="{DynamicResource PrimaryTextBrush}"
-                                  Content="{DynamicResource Str_UseOfflineDict}"
-                                  Margin="0,0,0,8"/>
-
-                        <StackPanel Orientation="Horizontal" Margin="0,2,0,0">
-                            <TextBlock x:Name="DictStatusText"
-                                       Style="{StaticResource HintText}"
-                                       VerticalAlignment="Center"/>
-                            <Button Style="{StaticResource SecondaryButton}"
-                                    Content="{DynamicResource Str_OpenDataDir}"
-                                    Margin="12,0,0,0"
-                                    Padding="10,4"
-                                    FontSize="11.5"
-                                    Click="OpenDataDirButton_Click"/>
-                        </StackPanel>
-                    </StackPanel>
-                </Border>
-
-                <!-- Section 5: Software Updates & About -->
-                <Border Style="{StaticResource SectionCard}">
-                    <StackPanel>
-                        <TextBlock Style="{StaticResource SectionHeader}" Text="{DynamicResource Str_SectionUpdates}"/>
-
-                        <DockPanel LastChildFill="False" Margin="0,0,0,10">
-                            <TextBlock x:Name="CurrentVersionText"
-                                       DockPanel.Dock="Left"
-                                       VerticalAlignment="Center"
-                                       FontSize="12.5"
-                                       FontWeight="SemiBold"
-                                       Foreground="{DynamicResource PrimaryTextBrush}"/>
-                            <Button x:Name="OpenReleasePageButton"
-                                    DockPanel.Dock="Right"
-                                    Style="{StaticResource SecondaryButton}"
-                                    Content="{DynamicResource Str_OpenReleasePage}"
-                                    Padding="10,4"
-                                    FontSize="11.5"
-                                    Click="OpenReleasePageButton_Click"/>
+                        <DockPanel Margin="4,0,0,6" LastChildFill="False">
+                            <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" VerticalAlignment="Center">
+                                <TextBlock FontSize="12"
+                                           FontWeight="SemiBold"
+                                           Foreground="{DynamicResource SecondaryTextBrush}"
+                                           Text="{DynamicResource Str_LocalDictsHeader}"/>
+                                <TextBlock x:Name="DictSummaryText"
+                                           FontSize="11.5"
+                                           Foreground="{DynamicResource SecondaryTextBrush}"
+                                           Margin="8,0,0,0"
+                                           VerticalAlignment="Center"/>
+                            </StackPanel>
+                            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                                <Button x:Name="OpenDataDirButton"
+                                        Style="{StaticResource IconButton}"
+                                        Width="26" Height="26"
+                                        Margin="0,0,6,0"
+                                        ToolTip="{DynamicResource Str_OpenDataDir}"
+                                        Click="OpenDataDirButton_Click">
+                                    <Path Width="13" Height="13"
+                                          Stretch="Uniform"
+                                          Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
+                                          Data="{StaticResource FolderIcon}"/>
+                                </Button>
+                                <Button x:Name="AddDictionaryButton"
+                                        Style="{StaticResource SecondaryButton}"
+                                        Padding="10,4"
+                                        Height="26"
+                                        Click="AddDictionaryButton_Click">
+                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                        <Path Width="11" Height="11"
+                                              Stretch="Uniform"
+                                              Margin="0,0,5,0"
+                                              Fill="{DynamicResource PrimaryTextBrush}"
+                                              Data="{StaticResource PlusIcon}"/>
+                                        <TextBlock Text="{DynamicResource Str_DictAdd}" VerticalAlignment="Center"/>
+                                    </StackPanel>
+                                </Button>
+                            </StackPanel>
                         </DockPanel>
 
-                        <CheckBox x:Name="AutoCheckUpdatesCheck"
-                                  Foreground="{DynamicResource PrimaryTextBrush}"
-                                  Content="{DynamicResource Str_AutoCheckUpdates}"
-                                  Margin="0,0,0,10"/>
+                        <Border x:Name="DictDropBorder"
+                                Style="{StaticResource SectionCard}"
+                                Margin="0,0,0,8"
+                                AllowDrop="True"
+                                DragOver="DictCard_DragOver"
+                                Drop="DictCard_Drop">
+                            <Grid>
+                                <ItemsControl x:Name="DictionaryListControl">
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate>
+                                            <StackPanel>
+                                                <Border Style="{StaticResource RowDivider}"
+                                                        Visibility="{Binding ShowTopDivider, Converter={StaticResource BoolToVis}}"/>
+                                                <Grid MinHeight="46" Margin="14,6">
+                                                    <Grid.ColumnDefinitions>
+                                                        <ColumnDefinition Width="Auto"/>
+                                                        <ColumnDefinition Width="*"/>
+                                                        <ColumnDefinition Width="Auto"/>
+                                                    </Grid.ColumnDefinitions>
+                                                    <Path Grid.Column="0"
+                                                          Width="15" Height="15"
+                                                          Stretch="Uniform"
+                                                          VerticalAlignment="Center"
+                                                          Margin="0,0,10,0"
+                                                          Fill="{DynamicResource AccentBrush}"
+                                                          Data="{StaticResource DictionaryIcon}"/>
+                                                    <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="0,0,8,0">
+                                                        <TextBlock Text="{Binding Name}"
+                                                                   FontSize="12.5"
+                                                                   Foreground="{DynamicResource PrimaryTextBrush}"
+                                                                   TextTrimming="CharacterEllipsis"/>
+                                                        <TextBlock Text="{Binding MetaText}"
+                                                                   FontSize="11"
+                                                                   Foreground="{DynamicResource SecondaryTextBrush}"
+                                                                   Margin="0,1,0,0"/>
+                                                    </StackPanel>
+                                                    <Button Grid.Column="2"
+                                                            Style="{StaticResource DangerIconButton}"
+                                                            ToolTip="{DynamicResource Str_DictRemoveTip}"
+                                                            Tag="{Binding FilePath}"
+                                                            Click="DeleteDictionaryButton_Click">
+                                                        <Path Width="13" Height="13"
+                                                              Stretch="Uniform"
+                                                              Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
+                                                              Data="{StaticResource TrashIcon}"/>
+                                                    </Button>
+                                                </Grid>
+                                            </StackPanel>
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
 
-                        <StackPanel Orientation="Horizontal">
-                            <Button x:Name="CheckUpdateButton"
-                                    Style="{StaticResource SecondaryButton}"
-                                    Content="{DynamicResource Str_CheckUpdates}"
-                                    Click="CheckUpdateButton_Click"/>
-                            <Button x:Name="InstallUpdateButton"
-                                    Style="{StaticResource PrimaryButton}"
-                                    Content="{DynamicResource Str_UpdateNow}"
-                                    Margin="8,0,0,0"
-                                    Visibility="Collapsed"
-                                    Click="InstallUpdateButton_Click"/>
-                            <Button x:Name="CancelUpdateButton"
-                                    Style="{StaticResource SecondaryButton}"
-                                    Content="{DynamicResource Str_CancelDownload}"
-                                    Margin="8,0,0,0"
-                                    Visibility="Collapsed"
-                                    Click="CancelUpdateButton_Click"/>
-                        </StackPanel>
+                                <StackPanel x:Name="DictEmptyStatePanel"
+                                            Margin="18,22"
+                                            HorizontalAlignment="Center"
+                                            Visibility="Collapsed">
+                                    <TextBlock Text="{DynamicResource Str_DictMissing}"
+                                               FontSize="12.5"
+                                               Foreground="{DynamicResource PrimaryTextBrush}"
+                                               HorizontalAlignment="Center"/>
+                                    <TextBlock Text="{DynamicResource Str_DictEmptyHint}"
+                                               Style="{StaticResource HintText}"
+                                               HorizontalAlignment="Center"
+                                               TextAlignment="Center"
+                                               Margin="0,4,0,0"/>
+                                </StackPanel>
+                            </Grid>
+                        </Border>
 
-                        <TextBlock x:Name="UpdateStatusText"
+                        <TextBlock x:Name="DictActionStatusText"
                                    Style="{StaticResource HintText}"
-                                   Margin="0,8,0,0"
+                                   Margin="4,0,0,10"
                                    Visibility="Collapsed"/>
 
-                        <Grid x:Name="UpdateProgressPanel"
-                              Visibility="Collapsed"
-                              Margin="0,8,0,0">
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="*"/>
-                                <ColumnDefinition Width="Auto"/>
-                            </Grid.ColumnDefinitions>
-                            <ProgressBar x:Name="UpdateProgressBar"
-                                         Grid.Column="0"
-                                         Height="6"
-                                         Minimum="0"
-                                         Maximum="100"
-                                         VerticalAlignment="Center"
-                                         Foreground="{DynamicResource AccentBrush}"
-                                         Background="{DynamicResource InputBackgroundBrush}"
-                                         BorderThickness="0"/>
-                            <TextBlock x:Name="UpdateProgressText"
-                                       Grid.Column="1"
-                                       Style="{StaticResource HintText}"
-                                       Margin="10,0,0,0"
-                                       VerticalAlignment="Center"/>
-                        </Grid>
+                        <StackPanel Margin="4,6,0,6">
+                            <TextBlock FontSize="12"
+                                       FontWeight="SemiBold"
+                                       Foreground="{DynamicResource SecondaryTextBrush}"
+                                       Text="{DynamicResource Str_PresetDictsHeader}"/>
+                            <TextBlock Style="{StaticResource RowHint}"
+                                       Text="{DynamicResource Str_PresetDictsHint}"
+                                       Margin="0,2,0,0"/>
+                        </StackPanel>
 
-                        <Border x:Name="ReleaseNotesBorder"
-                                Visibility="Collapsed"
-                                Margin="0,8,0,0"
-                                Background="{DynamicResource InputBackgroundBrush}"
-                                BorderBrush="{DynamicResource BorderBrushColor}"
-                                BorderThickness="1"
-                                CornerRadius="5"
-                                Padding="10,8">
-                            <ScrollViewer MaxHeight="110"
-                                          Style="{StaticResource SettingsScrollViewer}"
-                                          VerticalScrollBarVisibility="Auto">
-                                <TextBlock x:Name="ReleaseNotesText"
-                                           Style="{StaticResource HintText}"/>
-                            </ScrollViewer>
+                        <Border Style="{StaticResource SectionCard}" Margin="0,0,0,6">
+                            <ItemsControl x:Name="PresetDictionaryListControl">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate>
+                                        <StackPanel>
+                                            <Border Style="{StaticResource RowDivider}"
+                                                    Visibility="{Binding ShowTopDivider, Converter={StaticResource BoolToVis}}"/>
+                                            <Grid MinHeight="50" Margin="14,7">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="Auto"/>
+                                                    <ColumnDefinition Width="*"/>
+                                                    <ColumnDefinition Width="Auto"/>
+                                                </Grid.ColumnDefinitions>
+
+                                                <Border Grid.Column="0"
+                                                        Background="{DynamicResource InputBackgroundBrush}"
+                                                        BorderBrush="{DynamicResource BorderBrushColor}"
+                                                        BorderThickness="1"
+                                                        CornerRadius="4"
+                                                        Padding="6,2"
+                                                        VerticalAlignment="Center"
+                                                        Margin="0,0,10,0">
+                                                    <TextBlock Text="{Binding PairBadge}"
+                                                               FontSize="10.5"
+                                                               FontWeight="SemiBold"
+                                                               Foreground="{DynamicResource SecondaryTextBrush}"/>
+                                                </Border>
+
+                                                <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="0,0,10,0">
+                                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                                        <TextBlock Text="{Binding DisplayName}"
+                                                                   FontSize="12.5"
+                                                                   Foreground="{DynamicResource PrimaryTextBrush}"
+                                                                   TextTrimming="CharacterEllipsis"/>
+                                                        <Border Background="{DynamicResource SidebarSelectedBrush}"
+                                                                CornerRadius="3"
+                                                                Padding="5,1"
+                                                                Margin="6,0,0,0"
+                                                                VerticalAlignment="Center"
+                                                                Visibility="{Binding ShowRecommendedBadge, Converter={StaticResource BoolToVis}}">
+                                                            <TextBlock Text="{DynamicResource Str_DictRecommendedTag}"
+                                                                       FontSize="10"
+                                                                       FontWeight="SemiBold"
+                                                                       Foreground="{DynamicResource AccentBrush}"/>
+                                                        </Border>
+                                                    </StackPanel>
+                                                    <TextBlock Text="{Binding SubText}"
+                                                               FontSize="11"
+                                                               Foreground="{DynamicResource SecondaryTextBrush}"
+                                                               Margin="0,2,0,0"
+                                                               TextTrimming="CharacterEllipsis"/>
+                                                    <ProgressBar Height="4"
+                                                                 Minimum="0"
+                                                                 Maximum="100"
+                                                                 Value="{Binding ProgressPercent, Mode=OneWay}"
+                                                                 IsIndeterminate="{Binding IsIndeterminate}"
+                                                                 Foreground="{DynamicResource AccentBrush}"
+                                                                 Background="{DynamicResource InputBackgroundBrush}"
+                                                                 BorderThickness="0"
+                                                                 Margin="0,5,0,0"
+                                                                 Visibility="{Binding IsDownloading, Converter={StaticResource BoolToVis}}"/>
+                                                </StackPanel>
+
+                                                <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
+                                                    <StackPanel Orientation="Horizontal"
+                                                                VerticalAlignment="Center"
+                                                                Margin="2,0,4,0"
+                                                                Visibility="{Binding ShowInstalledBadge, Converter={StaticResource BoolToVis}}">
+                                                        <Path Width="12" Height="12"
+                                                              Stretch="Uniform"
+                                                              Margin="0,0,4,0"
+                                                              VerticalAlignment="Center"
+                                                              Fill="{DynamicResource SuccessBrush}"
+                                                              Data="{StaticResource CheckIcon}"/>
+                                                        <TextBlock Text="{DynamicResource Str_DictDownloaded}"
+                                                                   FontSize="11.5"
+                                                                   Foreground="{DynamicResource SuccessBrush}"
+                                                                   VerticalAlignment="Center"/>
+                                                    </StackPanel>
+
+                                                    <Button Style="{StaticResource SecondaryButton}"
+                                                            Padding="10,4"
+                                                            Height="26"
+                                                            Content="{DynamicResource Str_CancelDownload}"
+                                                            Visibility="{Binding IsDownloading, Converter={StaticResource BoolToVis}}"
+                                                            Click="CancelPresetDownloadButton_Click"/>
+
+                                                    <Button Style="{StaticResource SecondaryButton}"
+                                                            Padding="10,4"
+                                                            Height="26"
+                                                            Tag="{Binding Id}"
+                                                            IsEnabled="{Binding CanDownload}"
+                                                            Visibility="{Binding ShowDownloadButton, Converter={StaticResource BoolToVis}}"
+                                                            Click="DownloadPresetDictionaryButton_Click">
+                                                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                                            <Path Width="11" Height="11"
+                                                                  Stretch="Uniform"
+                                                                  Margin="0,0,5,0"
+                                                                  Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
+                                                                  Data="{StaticResource DownloadIcon}"/>
+                                                            <TextBlock Text="{DynamicResource Str_DictDownload}" VerticalAlignment="Center"/>
+                                                        </StackPanel>
+                                                    </Button>
+                                                </StackPanel>
+                                            </Grid>
+                                        </StackPanel>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
                         </Border>
                     </StackPanel>
-                </Border>
-            </StackPanel>
-        </ScrollViewer>
 
-        <!-- Footer action bar -->
-        <Border Grid.Row="1"
-                BorderBrush="{DynamicResource DividerBrush}"
-                BorderThickness="0,1,0,0"
-                Background="{DynamicResource CardBackgroundBrush}"
-                Padding="18,12">
-            <DockPanel LastChildFill="False">
-                <Button DockPanel.Dock="Left"
-                        Style="{StaticResource SecondaryButton}"
-                        Content="{DynamicResource Str_ResetDefaults}"
-                        Click="ResetDefaultsButton_Click"/>
-                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
-                    <Button Style="{StaticResource SecondaryButton}"
-                            Content="{DynamicResource Str_Cancel}"
-                            Margin="0,0,8,0"
-                            Click="CancelButton_Click"/>
-                    <Button x:Name="ApplyButton"
+                    <!-- Page 3: Appearance -->
+                    <StackPanel x:Name="PageAppearance" Visibility="Collapsed">
+                        <Border Style="{StaticResource SectionCard}">
+                            <Grid MinHeight="42" Margin="14,6">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Grid.Column="0" Style="{StaticResource RowLabel}" Text="{DynamicResource Str_Theme}"/>
+                                <Border Grid.Column="1"
+                                        Background="{DynamicResource InputBackgroundBrush}"
+                                        BorderBrush="{DynamicResource BorderBrushColor}"
+                                        BorderThickness="1"
+                                        CornerRadius="5"
+                                        Padding="2">
+                                    <StackPanel Orientation="Horizontal">
+                                        <RadioButton x:Name="ThemeSystemRadio"
+                                                     GroupName="ThemeMode"
+                                                     Style="{StaticResource SegmentedRadioButton}"
+                                                     Content="{DynamicResource Str_ThemeSystem}"/>
+                                        <RadioButton x:Name="ThemeLightRadio"
+                                                     GroupName="ThemeMode"
+                                                     Style="{StaticResource SegmentedRadioButton}"
+                                                     Content="{DynamicResource Str_ThemeLight}"/>
+                                        <RadioButton x:Name="ThemeDarkRadio"
+                                                     GroupName="ThemeMode"
+                                                     Style="{StaticResource SegmentedRadioButton}"
+                                                     Content="{DynamicResource Str_ThemeDark}"/>
+                                    </StackPanel>
+                                </Border>
+                            </Grid>
+                        </Border>
+
+                        <TextBlock Style="{StaticResource SectionGroupLabel}" Text="{DynamicResource Str_PopupGroupHeader}"/>
+                        <Border Style="{StaticResource SectionCard}">
+                            <StackPanel>
+                                <Grid MinHeight="42" Margin="14,6">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="100"/>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="46"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Grid.Column="0" Style="{StaticResource RowLabel}" Text="{DynamicResource Str_FontSize}"/>
+                                    <Slider x:Name="FontSizeSlider"
+                                            Grid.Column="1"
+                                            Style="{StaticResource MacSlider}"
+                                            Minimum="11"
+                                            Maximum="18"
+                                            TickFrequency="1"
+                                            IsSnapToTickEnabled="True"
+                                            ValueChanged="FontSizeSlider_ValueChanged"/>
+                                    <TextBlock x:Name="FontSizeValueText"
+                                               Grid.Column="2"
+                                               HorizontalAlignment="Right"
+                                               VerticalAlignment="Center"
+                                               FontSize="12"
+                                               Foreground="{DynamicResource SecondaryTextBrush}"
+                                               Text="12 px"/>
+                                </Grid>
+
+                                <Border Style="{StaticResource RowDivider}"/>
+
+                                <Grid MinHeight="42" Margin="14,8">
+                                    <TextBlock x:Name="FontPreviewText"
+                                               VerticalAlignment="Center"
+                                               Foreground="{DynamicResource PrimaryTextBrush}"
+                                               Text="{DynamicResource Str_FontPreview}"/>
+                                </Grid>
+                            </StackPanel>
+                        </Border>
+                    </StackPanel>
+
+                    <!-- Page 4: Updates -->
+                    <StackPanel x:Name="PageUpdates" Visibility="Collapsed">
+                        <Border Style="{StaticResource SectionCard}">
+                            <StackPanel>
+                                <Grid MinHeight="40" Margin="14,6">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Grid.Column="0" Style="{StaticResource RowLabel}" Text="{DynamicResource Str_CurrentVersionLabel}"/>
+                                    <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                                        <TextBlock x:Name="CurrentVersionText"
+                                                   VerticalAlignment="Center"
+                                                   FontSize="12.5"
+                                                   Foreground="{DynamicResource SecondaryTextBrush}"
+                                                   Margin="0,0,10,0"/>
+                                        <Button x:Name="OpenReleasePageButton"
+                                                Style="{StaticResource SecondaryButton}"
+                                                Content="{DynamicResource Str_OpenReleasePage}"
+                                                Padding="10,4"
+                                                Click="OpenReleasePageButton_Click"/>
+                                    </StackPanel>
+                                </Grid>
+
+                                <Border Style="{StaticResource RowDivider}"/>
+
+                                <Grid MinHeight="40" Margin="14,6">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Grid.Column="0" Style="{StaticResource RowLabel}" Text="{DynamicResource Str_AutoCheckUpdates}"/>
+                                    <CheckBox x:Name="AutoCheckUpdatesCheck"
+                                              Grid.Column="1"
+                                              Style="{StaticResource MacToggleSwitch}"/>
+                                </Grid>
+
+                                <Border Style="{StaticResource RowDivider}"/>
+
+                                <StackPanel Margin="14,10">
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                        </Grid.ColumnDefinitions>
+                                        <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,12,0">
+                                            <TextBlock Style="{StaticResource RowLabel}" Text="{DynamicResource Str_SoftwareUpdateLabel}"/>
+                                            <TextBlock x:Name="UpdateStatusText"
+                                                       Style="{StaticResource RowHint}"
+                                                       Margin="0,2,0,0"
+                                                       Visibility="Collapsed"/>
+                                        </StackPanel>
+                                        <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                                            <Button x:Name="CheckUpdateButton"
+                                                    Style="{StaticResource SecondaryButton}"
+                                                    Content="{DynamicResource Str_CheckUpdates}"
+                                                    Click="CheckUpdateButton_Click"/>
+                                            <Button x:Name="InstallUpdateButton"
+                                                    Style="{StaticResource PrimaryButton}"
+                                                    Content="{DynamicResource Str_UpdateNow}"
+                                                    Margin="6,0,0,0"
+                                                    Visibility="Collapsed"
+                                                    Click="InstallUpdateButton_Click"/>
+                                            <Button x:Name="CancelUpdateButton"
+                                                    Style="{StaticResource SecondaryButton}"
+                                                    Content="{DynamicResource Str_CancelDownload}"
+                                                    Margin="6,0,0,0"
+                                                    Visibility="Collapsed"
+                                                    Click="CancelUpdateButton_Click"/>
+                                        </StackPanel>
+                                    </Grid>
+
+                                    <Grid x:Name="UpdateProgressPanel"
+                                          Visibility="Collapsed"
+                                          Margin="0,10,0,0">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                        </Grid.ColumnDefinitions>
+                                        <ProgressBar x:Name="UpdateProgressBar"
+                                                     Grid.Column="0"
+                                                     Height="5"
+                                                     Minimum="0"
+                                                     Maximum="100"
+                                                     VerticalAlignment="Center"
+                                                     Foreground="{DynamicResource AccentBrush}"
+                                                     Background="{DynamicResource InputBackgroundBrush}"
+                                                     BorderThickness="0"/>
+                                        <TextBlock x:Name="UpdateProgressText"
+                                                   Grid.Column="1"
+                                                   Style="{StaticResource HintText}"
+                                                   Margin="10,0,0,0"
+                                                   VerticalAlignment="Center"/>
+                                    </Grid>
+
+                                    <Border x:Name="ReleaseNotesBorder"
+                                            Visibility="Collapsed"
+                                            Margin="0,10,0,0"
+                                            Background="{DynamicResource InputBackgroundBrush}"
+                                            BorderBrush="{DynamicResource BorderBrushColor}"
+                                            BorderThickness="1"
+                                            CornerRadius="5"
+                                            Padding="10,8">
+                                        <ScrollViewer MaxHeight="110"
+                                                      Style="{StaticResource SettingsScrollViewer}"
+                                                      VerticalScrollBarVisibility="Auto">
+                                            <TextBlock x:Name="ReleaseNotesText"
+                                                       Style="{StaticResource HintText}"/>
+                                        </ScrollViewer>
+                                    </Border>
+                                </StackPanel>
+                            </StackPanel>
+                        </Border>
+                    </StackPanel>
+                </Grid>
+            </ScrollViewer>
+
+            <!-- Footer action bar -->
+            <Border Grid.Row="2"
+                    BorderBrush="{DynamicResource DividerBrush}"
+                    BorderThickness="0,1,0,0"
+                    Background="{DynamicResource CardBackgroundBrush}"
+                    Padding="20,10">
+                <DockPanel LastChildFill="False">
+                    <Button DockPanel.Dock="Left"
                             Style="{StaticResource SecondaryButton}"
-                            Content="{DynamicResource Str_Apply}"
-                            Margin="0,0,8,0"
-                            Click="ApplyButton_Click"/>
-                    <Button x:Name="ApplyAndCloseButton"
-                            Style="{StaticResource PrimaryButton}"
-                            Content="{DynamicResource Str_ApplyAndClose}"
-                            Click="ApplyAndCloseButton_Click"/>
-                </StackPanel>
-            </DockPanel>
-        </Border>
+                            Content="{DynamicResource Str_ResetDefaults}"
+                            Click="ResetDefaultsButton_Click"/>
+                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                        <Button Style="{StaticResource SecondaryButton}"
+                                Content="{DynamicResource Str_Cancel}"
+                                Margin="0,0,8,0"
+                                Click="CancelButton_Click"/>
+                        <Button x:Name="ApplyButton"
+                                Style="{StaticResource SecondaryButton}"
+                                Content="{DynamicResource Str_Apply}"
+                                Margin="0,0,8,0"
+                                Click="ApplyButton_Click"/>
+                        <Button x:Name="ApplyAndCloseButton"
+                                Style="{StaticResource PrimaryButton}"
+                                Content="{DynamicResource Str_ApplyAndClose}"
+                                Click="ApplyAndCloseButton_Click"/>
+                    </StackPanel>
+                </DockPanel>
+            </Border>
+        </Grid>
     </Grid>
 </Window>

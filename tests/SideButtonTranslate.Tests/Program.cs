@@ -47,7 +47,9 @@ internal static class Program
             ("BinaryDictionaryIndexTests.LookupLemmasAndTraditional", TestBinaryDictionaryIndex),
             ("LlmStreamParserTests.SseParsingAndPrompts", TestLlmStreamParserAndPrompts),
             ("LocalizationAndDefaultsTests.AllLanguagesComplete", TestLocalizationAndDefaults),
-            ("UpdateServiceTests.VersionParsingAssetsAndSafety", TestUpdateService)
+            ("UpdateServiceTests.VersionParsingAssetsAndSafety", TestUpdateService),
+            ("LocalDictionaryManagerTests.ImportLookupAndRemove", TestLocalDictionaryManager),
+            ("PresetDictionaryTests.ParsersPairRoutingAndLanguagePrompt", TestPresetDictionaries)
         };
 
         int passed = 0;
@@ -266,6 +268,11 @@ internal static class Program
                     $"Missing or empty localization for {lang}.{key}");
             }
         }
+
+        Assert.Equal("应用并关闭", LocalizationService.Get(LanguageCode.ZhHans, "Str_ApplyAndClose"), "ZhHans ApplyAndClose text");
+        Assert.Equal("Apply & Close", LocalizationService.Get(LanguageCode.En, "Str_ApplyAndClose"), "En ApplyAndClose text");
+        Assert.Equal("好的", LocalizationService.Get(LanguageCode.ZhHans, "Str_DictPromptYes"), "ZhHans prompt Yes text");
+        Assert.Equal("不要", LocalizationService.Get(LanguageCode.ZhHans, "Str_DictPromptNo"), "ZhHans prompt No text");
     }
 
     private static void TestUpdateService()
@@ -396,6 +403,325 @@ internal static class Program
             string script = UpdateService.BuildUpdateScript(1234, prepared, @"C:\Apps\O'Connor", "SideButtonTranslate.exe", "0.1.0");
             Assert.True(script.Contains("O''Connor", StringComparison.Ordinal), "Single quotes escaped in PowerShell script");
             Assert.True(script.Contains("--updated-from", StringComparison.Ordinal), "Updated-from flag present");
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+                Directory.Delete(tempRoot, recursive: true);
+        }
+    }
+
+    private static void TestLocalDictionaryManager()
+    {
+        string tempRoot = Path.Combine(Path.GetTempPath(), $"sbt_dict_mgr_{Guid.NewGuid():N}");
+        string dataDir = Path.Combine(tempRoot, "data");
+        string inputDir = Path.Combine(tempRoot, "input");
+        Directory.CreateDirectory(dataDir);
+        Directory.CreateDirectory(inputDir);
+
+        try
+        {
+            using var service = new DictionaryService(dataDir);
+
+            // 1. Import ECDICT-style CSV with quoted fields, escaped quotes, and \n
+            string csvPath = Path.Combine(inputDir, "my_ecdict.csv");
+            File.WriteAllText(
+                csvPath,
+                "word,phonetic,definition,translation\n" +
+                "\"scrutiny\",\"ˈskruːtəni\",\"critical observation, \"\"close\"\" look\",\"n. 仔细检查\\n审查\"\n" +
+                "run,rʌn,move quickly,v. 跑；运行\n",
+                Encoding.UTF8);
+
+            var csvInfo = service.ImportDictionaryAsync(csvPath).GetAwaiter().GetResult();
+            Assert.Equal("my_ecdict", csvInfo.Name, "CSV dictionary name");
+            Assert.Equal(2, csvInfo.EntryCount, "CSV entry count");
+
+            var hitScrutiny = service.LookupAsync("scrutiny", LanguageCode.En, LanguageCode.ZhHans, useOfflineDict: true, CancellationToken.None).GetAwaiter().GetResult();
+            Assert.NotNull(hitScrutiny, "CSV lookup hit");
+            Assert.True(hitScrutiny!.Definition.Contains("仔细检查\n审查"), "CSV unescaped newline definition");
+            Assert.Equal("/ˈskruːtəni/", hitScrutiny.Phonetic, "CSV phonetic normalized");
+            Assert.Equal("my_ecdict", hitScrutiny.SourceName, "SourceName matches dictionary name");
+
+            var hitRunning = service.LookupAsync("running", LanguageCode.En, LanguageCode.ZhHans, useOfflineDict: true, CancellationToken.None).GetAwaiter().GetResult();
+            Assert.NotNull(hitRunning, "CSV lemma lookup running -> run");
+            Assert.Equal("run", hitRunning!.Headword, "Lemma headword is run");
+
+            // 2. Import CC-CEDICT .txt.gz (Simplified & Traditional Chinese lookups)
+            string cedictGzPath = Path.Combine(inputDir, "cedict.txt.gz");
+            using (var fs = File.Create(cedictGzPath))
+            using (var gz = new GZipStream(fs, CompressionLevel.Fastest))
+            using (var sw = new StreamWriter(gz, Encoding.UTF8))
+            {
+                sw.WriteLine("# comment line");
+                sw.WriteLine("審查 审查 [shen3 cha2] /to examine/to inspect/");
+            }
+
+            var cedictInfo = service.ImportDictionaryAsync(cedictGzPath).GetAwaiter().GetResult();
+            Assert.Equal("cedict", cedictInfo.Name, "CEDICT name strips .txt.gz");
+            Assert.Equal(2, cedictInfo.EntryCount, "CEDICT adds both simp and trad entries");
+
+            var hitZhSimp = service.LookupAsync("审查", LanguageCode.ZhHans, LanguageCode.En, useOfflineDict: true, CancellationToken.None).GetAwaiter().GetResult();
+            Assert.NotNull(hitZhSimp, "CEDICT simplified lookup");
+            Assert.True(hitZhSimp!.Definition.Contains("to examine; to inspect"), "CEDICT formatted defs");
+
+            var hitZhTrad = service.LookupAsync("審查", LanguageCode.ZhHant, LanguageCode.En, useOfflineDict: true, CancellationToken.None).GetAwaiter().GetResult();
+            Assert.NotNull(hitZhTrad, "CEDICT traditional lookup");
+            Assert.Equal("[shen3 cha2]", hitZhTrad!.Phonetic, "CEDICT pinyin phonetic");
+
+            // 3. Import JSON (French) and TSV (Japanese)
+            string frJsonPath = Path.Combine(inputDir, "french_basic.json");
+            File.WriteAllText(
+                frJsonPath,
+                "{\"Bonjour\": \"你好；早上好\"}",
+                Encoding.UTF8);
+            var frInfo = service.ImportDictionaryAsync(frJsonPath).GetAwaiter().GetResult();
+            Assert.Equal(1, frInfo.EntryCount, "French JSON entry count");
+
+            var hitFr = service.LookupAsync("bonjour", LanguageCode.Fr, LanguageCode.ZhHans, useOfflineDict: true, CancellationToken.None).GetAwaiter().GetResult();
+            Assert.NotNull(hitFr, "French lowercase lookup");
+            Assert.True(hitFr!.Definition.Contains("你好"), "French definition returned");
+
+            string jaTsvPath = Path.Combine(inputDir, "ja_mini.tsv");
+            File.WriteAllText(jaTsvPath, "食べる\tたべる\tv. 吃\n", Encoding.UTF8);
+            var jaInfo = service.ImportDictionaryAsync(jaTsvPath).GetAwaiter().GetResult();
+            Assert.Equal(1, jaInfo.EntryCount, "Japanese TSV entry count");
+
+            var hitJa = service.LookupAsync("食べる", LanguageCode.Ja, LanguageCode.ZhHans, useOfflineDict: true, CancellationToken.None).GetAwaiter().GetResult();
+            Assert.NotNull(hitJa, "Japanese lookup");
+            Assert.Equal("/たべる/", hitJa!.Phonetic, "Japanese reading phonetic");
+
+            // 4. Import .bin directly, duplicate filename disambiguation, and reject corrupt .bin
+            string sourceBin = Path.Combine(inputDir, "my_ecdict.bin");
+            BinaryDictionaryIndex.Build(
+                sourceBin,
+                [("en:audit", "audit", "/ˈɔːdɪt/", "n. 审计", null)]);
+            var binInfo = service.ImportDictionaryAsync(sourceBin).GetAwaiter().GetResult();
+            Assert.Equal("my_ecdict_2", binInfo.Name, "Duplicate name auto-disambiguated");
+            Assert.Equal(1, binInfo.EntryCount, "Direct bin entry count");
+
+            string corruptBin = Path.Combine(inputDir, "bad.bin");
+            File.WriteAllText(corruptBin, "NOT_A_DICT", Encoding.UTF8);
+            bool rejected = false;
+            try
+            {
+                _ = service.ImportDictionaryAsync(corruptBin).GetAwaiter().GetResult();
+            }
+            catch (InvalidDataException)
+            {
+                rejected = true;
+            }
+            Assert.True(rejected, "Corrupt .bin rejected with InvalidDataException");
+
+            // 5. Remove dictionary releases file handle, deletes file, keeps other dictionaries active
+            Assert.True(File.Exists(csvInfo.FilePath), "CSV bin file exists before delete");
+            bool removed = service.RemoveDictionary(csvInfo.FilePath);
+            Assert.True(removed, "RemoveDictionary returned true");
+            Assert.True(!File.Exists(csvInfo.FilePath), "Deleted dictionary file removed from disk");
+
+            var stillThere = service.LookupAsync("audit", LanguageCode.En, LanguageCode.ZhHans, useOfflineDict: true, CancellationToken.None).GetAwaiter().GetResult();
+            Assert.NotNull(stillThere, "Other dictionary remains active after deletion");
+
+            var remaining = service.GetLocalDictionaries();
+            Assert.Equal(4, remaining.Count, "Remaining dictionary count matches");
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+                Directory.Delete(tempRoot, recursive: true);
+        }
+    }
+
+    private static void TestPresetDictionaries()
+    {
+        // 1. Catalog integrity
+        Assert.Equal(7, PresetDictionaryCatalog.All.Count, "7 verified preset dictionaries");
+        Assert.NotNull(PresetDictionaryCatalog.FindById("ecdict-en-zh"), "ecdict preset exists");
+        Assert.NotNull(PresetDictionaryCatalog.FindByFileName("wiktionary-de-en.bin"), "de-en preset lookup by file");
+
+        // 2. Test all 5 streaming parsers
+        // (a) ECDICT CSV
+        string ecdictCsv =
+            "word,phonetic,definition,translation\n" +
+            "hello world,həˈləʊ wɜːld,greeting phrase,你好世界\n" +
+            "scrutiny,ˈskruːtəni,critical observation,n. 仔细检查\\n审查\n" +
+            "run,rʌn,move fast,v. 跑\n";
+        using (var ms = new MemoryStream(Encoding.UTF8.GetBytes(ecdictCsv)))
+        {
+            var enEntries = PresetDictionaryService.ParseEcdictCsv(ms, CancellationToken.None);
+            Assert.Equal(2, enEntries.Count, "ECDICT skips multi-word phrases");
+            Assert.Equal("en->zh:scrutiny", enEntries[0].PrefixedKey, "ECDICT target-aware key");
+            Assert.Equal("/ˈskruːtəni/", enEntries[0].Phonetic, "ECDICT phonetic normalized");
+            Assert.True(enEntries[0].Definition.Contains("仔细检查\n审查"), "ECDICT unescapes newlines");
+        }
+
+        // (b) CC-CEDICT .txt.gz
+        using (var gzMs = new MemoryStream())
+        {
+            using (var gz = new GZipStream(gzMs, CompressionLevel.Fastest, leaveOpen: true))
+            using (var sw = new StreamWriter(gz, Encoding.UTF8))
+            {
+                sw.WriteLine("# comment");
+                sw.WriteLine("審查 审查 [shen3 cha2] /to examine/to inspect/");
+            }
+            gzMs.Position = 0;
+            var zhEntries = PresetDictionaryService.ParseCedictGz(gzMs, CancellationToken.None);
+            Assert.Equal(2, zhEntries.Count, "CEDICT emits simp and trad");
+            Assert.Equal("zh->en:审查", zhEntries[0].PrefixedKey, "CEDICT simp target-aware key");
+            Assert.Equal("zh->en:審查", zhEntries[1].PrefixedKey, "CEDICT trad target-aware key");
+        }
+
+        // (c) JMdict JSON ZIP
+        using (var zipMs = new MemoryStream())
+        {
+            using (var archive = new ZipArchive(zipMs, ZipArchiveMode.Create, leaveOpen: true))
+            {
+                var entry = archive.CreateEntry("jmdict-eng-common.json");
+                using var sw = new StreamWriter(entry.Open(), Encoding.UTF8);
+                sw.Write("""
+                    {
+                      "words": [
+                        {
+                          "id": "1358280",
+                          "kanji": [{ "text": "食べる", "common": true }],
+                          "kana": [{ "text": "たべる", "common": true }],
+                          "sense": [
+                            {
+                              "partOfSpeech": ["v1"],
+                              "gloss": [{ "lang": "eng", "text": "to eat" }]
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                    """);
+            }
+            zipMs.Position = 0;
+            var jaEntries = PresetDictionaryService.ParseJmdictJsonZip(zipMs, CancellationToken.None);
+            Assert.Equal(2, jaEntries.Count, "JMdict emits kanji and kana keys");
+            Assert.Equal("ja->en:食べる", jaEntries[0].PrefixedKey, "JMdict kanji key");
+            Assert.Equal("[たべる]", jaEntries[0].Phonetic, "JMdict reading phonetic");
+            Assert.Equal("(v1) to eat", jaEntries[0].Definition, "JMdict formatted sense");
+        }
+
+        // (d) Compact Wiktionary JSONL
+        string wikJsonl =
+            "{\"\":\"123\",\"p\":[\"num\"],\"d\":[\"number\"]}\n" +
+            "{\"\":\"Überraschung\",\"p\":[\"noun\"],\"d\":[\"surprise\",\"astonishment\"],\"i\":\"/yːbɐˈʁaʃʊŋ/\"}\n" +
+            "{\"\":\"guten Tag\",\"p\":[\"phrase\"],\"d\":[\"hello\"]}\n" +
+            "{not valid json\n";
+        using (var ms = new MemoryStream(Encoding.UTF8.GetBytes(wikJsonl)))
+        {
+            var deEntries = PresetDictionaryService.ParseCompactWiktionaryJsonl(ms, "de", "en", CancellationToken.None);
+            Assert.Equal(1, deEntries.Count, "Wiktionary JSONL skips non-letter, multi-word, and malformed lines");
+            Assert.Equal("de->en:überraschung", deEntries[0].PrefixedKey, "Wiktionary lowercase Latin key");
+            Assert.Equal("/yːbɐˈʁaʃʊŋ/", deEntries[0].Phonetic, "Wiktionary IPA phonetic");
+            Assert.True(deEntries[0].Definition.StartsWith("(noun) surprise\nastonishment"), "Wiktionary formatted defs");
+        }
+
+        // (e) FreeDict TEI XML (including back-to-back <entry> elements with no whitespace)
+        string teiXml = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <TEI xmlns="http://www.tei-c.org/ns/1.0">
+              <text><body>
+                <entry><form><orth>book</orth><pron>bʊk</pron></form><gramGrp><pos>n</pos></gramGrp><sense><cit type="trans"><quote>livre</quote></cit></sense></entry><entry><form><orth>cat</orth></form><sense><def>chat</def></sense></entry>
+                <entry><form><orth>ice cream</orth></form><sense><cit type="trans"><quote>glace</quote></cit></sense></entry>
+              </body></text>
+            </TEI>
+            """;
+        using (var ms = new MemoryStream(Encoding.UTF8.GetBytes(teiXml)))
+        {
+            var frEntries = PresetDictionaryService.ParseFreeDictTeiXml(ms, "en", "fr", CancellationToken.None);
+            Assert.Equal(2, frEntries.Count, "FreeDict reads back-to-back entries and skips phrases");
+            Assert.Equal("en->fr:book", frEntries[0].PrefixedKey, "FreeDict first entry key");
+            Assert.Equal("/bʊk/", frEntries[0].Phonetic, "FreeDict phonetic normalized");
+            Assert.Equal("(n) livre", frEntries[0].Definition, "FreeDict cit/trans definition");
+            Assert.Equal("en->fr:cat", frEntries[1].PrefixedKey, "FreeDict second back-to-back entry not skipped");
+            Assert.Equal("chat", frEntries[1].Definition, "FreeDict def fallback");
+        }
+
+        // 3. Target-aware routing across multiple installed preset files
+        string tempRoot = Path.Combine(Path.GetTempPath(), $"sbt_preset_test_{Guid.NewGuid():N}");
+        string dictsDir = Path.Combine(tempRoot, "dictionaries");
+        Directory.CreateDirectory(dictsDir);
+        try
+        {
+            BinaryDictionaryIndex.Build(
+                Path.Combine(dictsDir, "ecdict-en-zh.bin"),
+                [("en->zh:book", "book", "/bʊk/", "n. 书", "a written work")]);
+            BinaryDictionaryIndex.Build(
+                Path.Combine(dictsDir, "freedict-en-fr.bin"),
+                [("en->fr:book", "book", "/bʊk/", "(n) livre", null)]);
+            BinaryDictionaryIndex.Build(
+                Path.Combine(dictsDir, "jmdict-ja-en.bin"),
+                [("ja->en:食べる", "食べる", "[たべる]", "(v1) to eat", null)]);
+
+            using var svc = new DictionaryService(tempRoot);
+            Assert.True(svc.IsPresetInstalled("ecdict-en-zh"), "IsPresetInstalled detects ecdict");
+            Assert.True(!svc.IsPresetInstalled("wiktionary-de-en"), "IsPresetInstalled false for missing de-en");
+
+            // Exact pair en->fr wins over en->zh
+            var enFrHit = svc.LookupAsync("book", LanguageCode.En, LanguageCode.Fr, true, CancellationToken.None).GetAwaiter().GetResult();
+            Assert.NotNull(enFrHit, "en->fr exact hit");
+            Assert.Equal("(n) livre", enFrHit!.Definition, "en->fr returns French instead of Chinese");
+
+            // English def fallback when querying en->de (no en->de installed)
+            var enDeFallback = svc.LookupAsync("book", LanguageCode.En, LanguageCode.De, true, CancellationToken.None).GetAwaiter().GetResult();
+            Assert.NotNull(enDeFallback, "en->de falls back to ECDICT English definition");
+            Assert.Equal("a written work", enDeFallback!.Definition, "Does NOT leak Chinese definition into En->De");
+
+            // ja->zh falls back to ja->en
+            var jaZhFallback = svc.LookupAsync("食べる", LanguageCode.Ja, LanguageCode.ZhHans, true, CancellationToken.None).GetAwaiter().GetResult();
+            Assert.NotNull(jaZhFallback, "ja->zh falls back to ja->en");
+            Assert.Equal("(v1) to eat", jaZhFallback!.Definition, "ja->en serves ja->zh offline fallback");
+
+            // 4. Language change recommendation logic
+            var recJa = PresetDictionaryCatalog.FindRecommendationForLanguageChange(
+                LanguageCode.ZhHans, LanguageCode.En,
+                LanguageCode.ZhHans, LanguageCode.Ja,
+                _ => false);
+            Assert.NotNull(recJa, "Switching second lang to Ja recommends preset");
+            Assert.Equal(LanguageCode.Ja, recJa!.Value.NewLanguage, "Recommended language is Ja");
+            Assert.Equal("jmdict-ja-en", recJa.Value.Preset.Id, "Recommended preset is jmdict-ja-en");
+
+            var recEnZh = PresetDictionaryCatalog.FindRecommendationForLanguageChange(
+                LanguageCode.ZhHans, LanguageCode.En,
+                LanguageCode.En, LanguageCode.ZhHans,
+                _ => false);
+            Assert.NotNull(recEnZh, "Auto-swap to En/ZhHans recommends preset");
+            Assert.Equal("cedict-zh-en", recEnZh!.Value.Preset.Id, "Recommended preset is cedict-zh-en");
+
+            var recFrEn = PresetDictionaryCatalog.FindRecommendationForLanguageChange(
+                LanguageCode.ZhHans, LanguageCode.En,
+                LanguageCode.Fr, LanguageCode.En,
+                _ => false);
+            Assert.NotNull(recFrEn, "Switching my lang to Fr with second En recommends preset");
+            Assert.Equal(LanguageCode.Fr, recFrEn!.Value.NewLanguage, "New language is Fr");
+            Assert.Equal("freedict-en-fr", recFrEn.Value.Preset.Id, "Exact pair en->fr chosen for Fr/En");
+
+            var recDeEn = PresetDictionaryCatalog.FindRecommendationForLanguageChange(
+                LanguageCode.ZhHans, LanguageCode.En,
+                LanguageCode.De, LanguageCode.En,
+                _ => false);
+            Assert.NotNull(recDeEn, "Switching my lang to De with second En recommends preset");
+            Assert.Equal("wiktionary-de-en", recDeEn!.Value.Preset.Id, "Fallback primary de-en chosen for De/En");
+
+            var recZhVariant = PresetDictionaryCatalog.FindRecommendationForLanguageChange(
+                LanguageCode.ZhHans, LanguageCode.En,
+                LanguageCode.ZhHant, LanguageCode.En,
+                _ => false);
+            Assert.Null(recZhVariant, "ZhHans -> ZhHant does not prompt");
+
+            var recInstalled = PresetDictionaryCatalog.FindRecommendationForLanguageChange(
+                LanguageCode.ZhHans, LanguageCode.En,
+                LanguageCode.ZhHans, LanguageCode.Ja,
+                id => id == "jmdict-ja-en");
+            Assert.Null(recInstalled, "Already installed preset does not prompt");
+
+            var recUnchanged = PresetDictionaryCatalog.FindRecommendationForLanguageChange(
+                LanguageCode.ZhHans, LanguageCode.En,
+                LanguageCode.ZhHans, LanguageCode.En,
+                _ => false);
+            Assert.Null(recUnchanged, "Unchanged language does not prompt");
         }
         finally
         {

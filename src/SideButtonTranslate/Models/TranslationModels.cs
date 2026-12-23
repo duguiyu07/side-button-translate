@@ -28,6 +28,42 @@ public sealed record DictionaryEntry(
     string? EnglishDefinition,
     string SourceName);
 
+public sealed record LocalDictionaryInfo(
+    string Id,
+    string Name,
+    string FilePath,
+    int EntryCount,
+    long FileSizeBytes,
+    bool IsBundled);
+
+public enum PresetDictionaryFormat
+{
+    EcdictCsv,
+    CedictGz,
+    JmdictGitHubZip,
+    CompactWiktionaryJsonl,
+    FreeDictTeiXml
+}
+
+public sealed record PresetDictionaryInfo(
+    string Id,
+    string FileName,
+    LanguageCode SourceLanguage,
+    LanguageCode TargetLanguage,
+    string PairBadge,
+    string SourceTag,
+    string ApproxSizeText,
+    PresetDictionaryFormat Format,
+    string DownloadUrl,
+    string? FallbackUrl = null);
+
+public sealed record DictionaryDownloadProgress(
+    string PresetId,
+    bool IsIndexing,
+    long BytesReceived,
+    long? TotalBytes,
+    double? Percentage);
+
 public sealed record TranslationUpdate(
     bool IsStreaming,
     bool IsError,

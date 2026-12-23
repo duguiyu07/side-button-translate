@@ -1,8 +1,10 @@
 using System.Diagnostics;
+using System.IO;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Interop;
 using System.Windows.Media;
+using Microsoft.Win32;
 using SideButtonTranslate.Models;
 using SideButtonTranslate.Native;
 using SideButtonTranslate.Services;
@@ -22,17 +24,51 @@ public partial class SettingsWindow : Window
     private bool _showPlainApiKey;
     private bool _isCurrentDark = true;
     private bool _isDownloadingUpdate;
+    private bool _isImportingDict;
+    private bool _isDownloadingDict;
+    private string? _downloadingPresetId;
+    private string _dictDownloadProgressText = string.Empty;
+    private double _dictDownloadPercent;
+    private bool _dictDownloadIndeterminate;
+    private int _activePageIndex;
     private LanguageCode _prevMyLang;
     private LanguageCode _prevSecondLang;
     private CancellationTokenSource? _testCts;
     private CancellationTokenSource? _updateCts;
+    private CancellationTokenSource? _dictDownloadCts;
     private UpdateCheckResult? _latestUpdateResult;
 
     public bool AllowCloseToExit { get; set; }
 
     private sealed record LanguageOption(LanguageCode Code, string Name);
-    private sealed record ThemeOption(AppThemeMode Mode, string Name);
     private sealed record ProviderOption(string Id, string DisplayName, string BaseUrl, string DefaultModel);
+    private sealed record LocalDictionaryListItem(
+        string Name,
+        string MetaText,
+        string FilePath,
+        bool ShowTopDivider);
+    private sealed record PresetDictionaryListItem(
+        string Id,
+        string PairBadge,
+        string DisplayName,
+        string SubText,
+        bool ShowTopDivider,
+        bool ShowRecommendedBadge,
+        bool ShowInstalledBadge,
+        bool ShowDownloadButton,
+        bool IsDownloading,
+        bool CanDownload,
+        double ProgressPercent,
+        bool IsIndeterminate);
+
+    private static readonly string[] PageTitleKeys =
+    [
+        "Str_SectionGeneral",
+        "Str_SectionLlm",
+        "Str_SectionDictionary",
+        "Str_SectionAppearance",
+        "Str_SectionUpdates"
+    ];
 
     internal SettingsWindow(
         SettingsService settingsService,
@@ -52,6 +88,7 @@ public partial class SettingsWindow : Window
         InitializeComponent();
         InitializeOptionLists();
         LoadFromSettings(_settingsService.Current);
+        SelectPage(0);
 
         SourceInitialized += (_, _) => ApplyTitleBarTheme(_isCurrentDark);
         Closing += SettingsWindow_Closing;
@@ -65,6 +102,50 @@ public partial class SettingsWindow : Window
         {
             Win32Methods.SetWindowImmersiveDarkMode(hwnd, isDark);
         }
+    }
+
+    private void SelectPage(int index)
+    {
+        index = Math.Clamp(index, 0, 4);
+        _activePageIndex = index;
+
+        PageGeneral.Visibility = index == 0 ? Visibility.Visible : Visibility.Collapsed;
+        PageLlm.Visibility = index == 1 ? Visibility.Visible : Visibility.Collapsed;
+        PageDictionary.Visibility = index == 2 ? Visibility.Visible : Visibility.Collapsed;
+        PageAppearance.Visibility = index == 3 ? Visibility.Visible : Visibility.Collapsed;
+        PageUpdates.Visibility = index == 4 ? Visibility.Visible : Visibility.Collapsed;
+
+        RadioButton? targetNav = index switch
+        {
+            0 => NavGeneralRadio,
+            1 => NavLlmRadio,
+            2 => NavDictionaryRadio,
+            3 => NavAppearanceRadio,
+            4 => NavUpdatesRadio,
+            _ => NavGeneralRadio
+        };
+        if (targetNav is not null && targetNav.IsChecked != true)
+            targetNav.IsChecked = true;
+
+        PageTitleText.Text = LocalizationService.Get(PageTitleKeys[index]);
+        SettingsScrollViewerControl.ScrollToTop();
+    }
+
+    private void NavRadio_Checked(object sender, RoutedEventArgs e)
+    {
+        if (PageGeneral is null)
+            return;
+
+        int index = sender switch
+        {
+            _ when ReferenceEquals(sender, NavGeneralRadio) => 0,
+            _ when ReferenceEquals(sender, NavLlmRadio) => 1,
+            _ when ReferenceEquals(sender, NavDictionaryRadio) => 2,
+            _ when ReferenceEquals(sender, NavAppearanceRadio) => 3,
+            _ when ReferenceEquals(sender, NavUpdatesRadio) => 4,
+            _ => 0
+        };
+        SelectPage(index);
     }
 
     private void InitializeOptionLists()
@@ -82,7 +163,6 @@ public partial class SettingsWindow : Window
     private void RebuildLocalizedOptionLists()
     {
         string? selectedProviderId = ProviderCombo.SelectedValue as string;
-        AppThemeMode? selectedTheme = ThemeCombo.SelectedValue is AppThemeMode m ? m : null;
 
         bool wasLoading = _isLoading;
         _isLoading = true;
@@ -98,16 +178,6 @@ public partial class SettingsWindow : Window
 
             if (!string.IsNullOrEmpty(selectedProviderId))
                 ProviderCombo.SelectedValue = selectedProviderId;
-
-            ThemeCombo.ItemsSource = new List<ThemeOption>
-            {
-                new(AppThemeMode.System, LocalizationService.Get("Str_ThemeSystem")),
-                new(AppThemeMode.Dark, LocalizationService.Get("Str_ThemeDark")),
-                new(AppThemeMode.Light, LocalizationService.Get("Str_ThemeLight"))
-            };
-
-            if (selectedTheme.HasValue)
-                ThemeCombo.SelectedValue = selectedTheme.Value;
         }
         finally
         {
@@ -118,8 +188,9 @@ public partial class SettingsWindow : Window
     public void RefreshLocalizedDynamicText()
     {
         RebuildLocalizedOptionLists();
+        PageTitleText.Text = LocalizationService.Get(PageTitleKeys[_activePageIndex]);
         UpdateRoutePreview();
-        RefreshDictionaryStatus();
+        RefreshDictionaryList(reloadFromDisk: false);
         RefreshVersionAndUpdateLocalization();
     }
 
@@ -168,9 +239,12 @@ public partial class SettingsWindow : Window
             FontSizeSlider.Value = Math.Clamp(s.FontSize, 11, 18);
             UpdateFontPreview();
 
-            ThemeCombo.SelectedValue = s.ThemeMode;
+            ThemeSystemRadio.IsChecked = s.ThemeMode == AppThemeMode.System;
+            ThemeLightRadio.IsChecked = s.ThemeMode == AppThemeMode.Light;
+            ThemeDarkRadio.IsChecked = s.ThemeMode == AppThemeMode.Dark;
+
             UseOfflineDictCheck.IsChecked = s.UseOfflineDictionary;
-            RefreshDictionaryStatus();
+            RefreshDictionaryList(reloadFromDisk: true);
 
             AutoCheckUpdatesCheck.IsChecked = s.AutoCheckUpdates;
             RefreshVersionAndUpdateLocalization();
@@ -183,12 +257,310 @@ public partial class SettingsWindow : Window
         }
     }
 
-    private void RefreshDictionaryStatus()
+    private void RefreshDictionaryList(bool reloadFromDisk = true)
     {
-        _dictionaryService.ReloadOfflineIndex(_settingsService.DataDirectory);
-        DictStatusText.Text = _dictionaryService.HasOfflineDictionary
-            ? LocalizationService.Format("Str_DictReadyFmt", _dictionaryService.OfflineEntryCount)
-            : LocalizationService.Get("Str_DictMissing");
+        if (reloadFromDisk)
+            _dictionaryService.ReloadOfflineIndices();
+
+        var dicts = _dictionaryService.GetLocalDictionaries();
+        var items = dicts.Select((d, idx) =>
+        {
+            string entryText = LocalizationService.Format("Str_DictReadyFmt", d.EntryCount);
+            string sizeText = FormatFileSize(d.FileSizeBytes);
+            return new LocalDictionaryListItem(
+                d.Name,
+                $"{entryText} · {sizeText}",
+                d.FilePath,
+                ShowTopDivider: idx > 0);
+        }).ToList();
+
+        DictionaryListControl.ItemsSource = items;
+        DictEmptyStatePanel.Visibility = items.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+
+        int totalEntries = dicts.Sum(d => d.EntryCount);
+        DictSummaryText.Text = items.Count > 0
+            ? LocalizationService.Format("Str_DictSummaryFmt", items.Count, totalEntries)
+            : string.Empty;
+
+        RefreshPresetDictionaryList();
+    }
+
+    private void RefreshPresetDictionaryList()
+    {
+        if (PresetDictionaryListControl is null)
+            return;
+
+        LanguageCode myLang = MyLanguageCombo.SelectedValue is LanguageCode m ? m : _settingsService.Current.MyLanguage;
+        LanguageCode secondLang = SecondLanguageCombo.SelectedValue is LanguageCode s ? s : _settingsService.Current.SecondLanguage;
+
+        var ordered = PresetDictionaryCatalog.GetOrderedPresets(myLang, secondLang);
+        var items = ordered.Select((entry, idx) =>
+        {
+            var preset = entry.Preset;
+            bool installed = _dictionaryService.IsPresetInstalled(preset.Id);
+            bool isDownloadingThis = _isDownloadingDict &&
+                string.Equals(_downloadingPresetId, preset.Id, StringComparison.OrdinalIgnoreCase);
+
+            string subText = isDownloadingThis && !string.IsNullOrWhiteSpace(_dictDownloadProgressText)
+                ? _dictDownloadProgressText
+                : preset.ApproxSizeText;
+
+            return new PresetDictionaryListItem(
+                Id: preset.Id,
+                PairBadge: preset.PairBadge,
+                DisplayName: PresetDictionaryCatalog.GetLocalizedDisplayName(preset),
+                SubText: subText,
+                ShowTopDivider: idx > 0,
+                ShowRecommendedBadge: entry.IsRecommended && !installed && !isDownloadingThis,
+                ShowInstalledBadge: installed && !isDownloadingThis,
+                ShowDownloadButton: !installed && !isDownloadingThis,
+                IsDownloading: isDownloadingThis,
+                CanDownload: !_isDownloadingDict && !_isImportingDict,
+                ProgressPercent: _dictDownloadPercent,
+                IsIndeterminate: _dictDownloadIndeterminate);
+        }).ToList();
+
+        PresetDictionaryListControl.ItemsSource = items;
+    }
+
+    private async void DownloadPresetDictionaryButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button btn || btn.Tag is not string presetId)
+            return;
+
+        var preset = PresetDictionaryCatalog.FindById(presetId);
+        if (preset is null)
+            return;
+
+        await DownloadPresetDictionaryAsync(preset);
+    }
+
+    private void CancelPresetDownloadButton_Click(object sender, RoutedEventArgs e)
+    {
+        _dictDownloadCts?.Cancel();
+    }
+
+    private async Task DownloadPresetDictionaryAsync(PresetDictionaryInfo preset)
+    {
+        if (_isDownloadingDict)
+            return;
+
+        _dictDownloadCts?.Cancel();
+        _dictDownloadCts?.Dispose();
+        _dictDownloadCts = new CancellationTokenSource();
+        CancellationToken ct = _dictDownloadCts.Token;
+
+        _isDownloadingDict = true;
+        _downloadingPresetId = preset.Id;
+        _dictDownloadPercent = 0;
+        _dictDownloadIndeterminate = false;
+        _dictDownloadProgressText = LocalizationService.Format("Str_DictDownloadingPctFmt", 0);
+        DictActionStatusText.Visibility = Visibility.Collapsed;
+        RefreshPresetDictionaryList();
+
+        var progress = new Progress<DictionaryDownloadProgress>(p =>
+        {
+            if (!_isDownloadingDict || !string.Equals(_downloadingPresetId, p.PresetId, StringComparison.OrdinalIgnoreCase))
+                return;
+
+            if (p.IsIndexing)
+            {
+                _dictDownloadIndeterminate = true;
+                _dictDownloadPercent = 100;
+                _dictDownloadProgressText = LocalizationService.Get("Str_DictIndexing");
+            }
+            else if (p.Percentage.HasValue)
+            {
+                _dictDownloadIndeterminate = false;
+                _dictDownloadPercent = p.Percentage.Value;
+                int pct = (int)Math.Round(p.Percentage.Value);
+                _dictDownloadProgressText = LocalizationService.Format("Str_DictDownloadingPctFmt", pct);
+            }
+            else
+            {
+                _dictDownloadIndeterminate = true;
+                _dictDownloadProgressText = LocalizationService.Format("Str_DictDownloadingBytesFmt", p.BytesReceived / (1024.0 * 1024.0));
+            }
+
+            RefreshPresetDictionaryList();
+        });
+
+        try
+        {
+            LocalDictionaryInfo info = await _dictionaryService.DownloadPresetDictionaryAsync(preset, progress, ct);
+            _isDownloadingDict = false;
+            _downloadingPresetId = null;
+            _dictDownloadProgressText = string.Empty;
+            RefreshDictionaryList(reloadFromDisk: false);
+            ShowDictStatus(
+                LocalizationService.Format("Str_DictDownloadSuccessFmt", info.Name, info.EntryCount),
+                "SuccessBrush");
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            _isDownloadingDict = false;
+            _downloadingPresetId = null;
+            _dictDownloadProgressText = string.Empty;
+            RefreshPresetDictionaryList();
+            ShowDictStatus(LocalizationService.Get("Str_DictDownloadCancelled"), "SecondaryTextBrush");
+        }
+        catch (Exception ex)
+        {
+            _isDownloadingDict = false;
+            _downloadingPresetId = null;
+            _dictDownloadProgressText = string.Empty;
+            RefreshPresetDictionaryList();
+            ShowDictStatus(LocalizationService.Format("Str_DictDownloadFailedFmt", ex.Message), "ErrorBrush");
+        }
+    }
+
+    private static string FormatFileSize(long bytes)
+    {
+        if (bytes < 1024)
+            return $"{bytes} B";
+        if (bytes < 1024 * 1024)
+            return $"{bytes / 1024.0:F1} KB";
+        return $"{bytes / (1024.0 * 1024.0):F1} MB";
+    }
+
+    private void ShowDictStatus(string message, string brushKey)
+    {
+        DictActionStatusText.SetResourceReference(TextBlock.ForegroundProperty, brushKey);
+        DictActionStatusText.Text = message;
+        DictActionStatusText.Visibility = Visibility.Visible;
+    }
+
+    private async void AddDictionaryButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_isImportingDict)
+            return;
+
+        var dialog = new OpenFileDialog
+        {
+            Title = LocalizationService.Get("Str_DictFileDialogTitle"),
+            Filter = LocalizationService.Get("Str_DictFileDialogFilter"),
+            Multiselect = true,
+            CheckFileExists = true
+        };
+
+        if (dialog.ShowDialog(this) == true && dialog.FileNames.Length > 0)
+        {
+            await ImportDictionaryFilesAsync(dialog.FileNames);
+        }
+    }
+
+    private void DictCard_DragOver(object sender, DragEventArgs e)
+    {
+        if (e.Data.GetDataPresent(DataFormats.FileDrop))
+        {
+            e.Effects = DragDropEffects.Copy;
+        }
+        else
+        {
+            e.Effects = DragDropEffects.None;
+        }
+        e.Handled = true;
+    }
+
+    private async void DictCard_Drop(object sender, DragEventArgs e)
+    {
+        if (_isImportingDict || !e.Data.GetDataPresent(DataFormats.FileDrop))
+            return;
+
+        if (e.Data.GetData(DataFormats.FileDrop) is string[] files && files.Length > 0)
+        {
+            await ImportDictionaryFilesAsync(files);
+        }
+    }
+
+    private async Task ImportDictionaryFilesAsync(string[] filePaths)
+    {
+        _isImportingDict = true;
+        AddDictionaryButton.IsEnabled = false;
+        ShowDictStatus(LocalizationService.Get("Str_DictImporting"), "SecondaryTextBrush");
+
+        LocalDictionaryInfo? lastAdded = null;
+        string? lastError = null;
+        int successCount = 0;
+
+        try
+        {
+            foreach (string path in filePaths)
+            {
+                if (!File.Exists(path))
+                    continue;
+
+                try
+                {
+                    lastAdded = await _dictionaryService.ImportDictionaryAsync(path);
+                    successCount++;
+                }
+                catch (InvalidDataException)
+                {
+                    lastError = LocalizationService.Get("Str_DictImportEmpty");
+                }
+                catch (Exception ex)
+                {
+                    lastError = ex.Message;
+                }
+            }
+
+            RefreshDictionaryList(reloadFromDisk: false);
+
+            if (lastError is not null && successCount == 0)
+            {
+                ShowDictStatus(LocalizationService.Format("Str_DictImportFailedFmt", lastError), "ErrorBrush");
+            }
+            else if (lastAdded is not null)
+            {
+                string msg = LocalizationService.Format("Str_DictImportSuccessFmt", lastAdded.Name, lastAdded.EntryCount);
+                if (lastError is not null)
+                    msg += $" · {LocalizationService.Format("Str_DictImportFailedFmt", lastError)}";
+                ShowDictStatus(msg, lastError is null ? "SuccessBrush" : "SecondaryTextBrush");
+            }
+            else
+            {
+                DictActionStatusText.Visibility = Visibility.Collapsed;
+            }
+        }
+        finally
+        {
+            _isImportingDict = false;
+            AddDictionaryButton.IsEnabled = true;
+        }
+    }
+
+    private void DeleteDictionaryButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button btn || btn.Tag is not string filePath)
+            return;
+
+        var target = _dictionaryService.GetLocalDictionaries()
+            .FirstOrDefault(d => string.Equals(d.FilePath, filePath, StringComparison.OrdinalIgnoreCase));
+        if (target is null)
+            return;
+
+        var confirm = MessageBox.Show(
+            this,
+            LocalizationService.Format("Str_DictDeleteConfirmFmt", target.Name),
+            LocalizationService.Get("Str_SectionDictionary"),
+            MessageBoxButton.YesNo,
+            MessageBoxImage.Question);
+
+        if (confirm != MessageBoxResult.Yes)
+            return;
+
+        try
+        {
+            _dictionaryService.RemoveDictionary(target.FilePath);
+            RefreshDictionaryList(reloadFromDisk: false);
+            DictActionStatusText.Visibility = Visibility.Collapsed;
+        }
+        catch (Exception ex)
+        {
+            RefreshDictionaryList(reloadFromDisk: true);
+            ShowDictStatus(LocalizationService.Format("Str_DictDeleteFailedFmt", ex.Message), "ErrorBrush");
+        }
     }
 
     private void LanguageCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -221,6 +593,7 @@ public partial class SettingsWindow : Window
         _prevMyLang = my;
         _prevSecondLang = second;
         UpdateRoutePreview();
+        RefreshPresetDictionaryList();
     }
 
     private void UpdateRoutePreview()
@@ -312,6 +685,10 @@ public partial class SettingsWindow : Window
     private AppSettings CollectSettingsFromUi()
     {
         string apiKey = _showPlainApiKey ? ApiKeyPlainTextBox.Text : ApiKeyPasswordBox.Password;
+        AppThemeMode themeMode = ThemeLightRadio.IsChecked == true
+            ? AppThemeMode.Light
+            : (ThemeDarkRadio.IsChecked == true ? AppThemeMode.Dark : AppThemeMode.System);
+
         return new AppSettings
         {
             LaunchAtStartup = LaunchAtStartupCheck.IsChecked == true,
@@ -324,7 +701,7 @@ public partial class SettingsWindow : Window
             ModelName = ModelNameTextBox.Text.Trim(),
             ApiKey = apiKey.Trim(),
             FontSize = Math.Round(FontSizeSlider.Value),
-            ThemeMode = ThemeCombo.SelectedValue is AppThemeMode mode ? mode : AppThemeMode.System,
+            ThemeMode = themeMode,
             UseOfflineDictionary = UseOfflineDictCheck.IsChecked == true,
             AutoCheckUpdates = AutoCheckUpdatesCheck.IsChecked == true
         };
@@ -362,6 +739,7 @@ public partial class SettingsWindow : Window
     {
         try
         {
+            Directory.CreateDirectory(_dictionaryService.DictionariesDirectory);
             Process.Start(new ProcessStartInfo
             {
                 FileName = _settingsService.DataDirectory,
@@ -416,7 +794,7 @@ public partial class SettingsWindow : Window
     {
         Dispatcher.BeginInvoke(() =>
         {
-            SettingsScrollViewerControl.ScrollToBottom();
+            SelectPage(4);
             if (!_isDownloadingUpdate && (forceRecheck || _latestUpdateResult is null || !_latestUpdateResult.IsUpdateAvailable))
             {
                 _ = CheckUpdatesCoreAsync();
@@ -584,13 +962,60 @@ public partial class SettingsWindow : Window
 
     private void ApplyButton_Click(object sender, RoutedEventArgs e)
     {
-        _settingsService.Save(CollectSettingsFromUi());
+        SaveSettingsAndMaybePromptDictionary(closeAfter: false);
     }
 
     private void ApplyAndCloseButton_Click(object sender, RoutedEventArgs e)
     {
-        _settingsService.Save(CollectSettingsFromUi());
-        Hide();
+        SaveSettingsAndMaybePromptDictionary(closeAfter: true);
+    }
+
+    private void SaveSettingsAndMaybePromptDictionary(bool closeAfter)
+    {
+        LanguageCode prevMy = _settingsService.Current.MyLanguage;
+        LanguageCode prevSecond = _settingsService.Current.SecondLanguage;
+
+        AppSettings updated = CollectSettingsFromUi();
+        _settingsService.Save(updated);
+
+        if (prevMy != updated.MyLanguage)
+        {
+            RefreshDictionaryList(reloadFromDisk: true);
+        }
+
+        if (!_isDownloadingDict)
+        {
+            var recommendation = PresetDictionaryCatalog.FindRecommendationForLanguageChange(
+                prevMy,
+                prevSecond,
+                updated.MyLanguage,
+                updated.SecondLanguage,
+                _dictionaryService.IsPresetInstalled);
+
+            if (recommendation is { } rec)
+            {
+                string langName = LocalizationService.GetLanguageName(rec.NewLanguage);
+                bool accepted = ConfirmDialog.Show(
+                    this,
+                    LocalizationService.Get("Str_SectionDictionary"),
+                    LocalizationService.Format("Str_DictPromptNewLangFmt", langName),
+                    LocalizationService.Get("Str_DictPromptYes"),
+                    LocalizationService.Get("Str_DictPromptNo"),
+                    _isCurrentDark);
+
+                if (accepted)
+                {
+                    SelectPage(2);
+                    _ = DownloadPresetDictionaryAsync(rec.Preset);
+                    return;
+                }
+            }
+        }
+
+        if (closeAfter)
+        {
+            Hide();
+        }
     }
 
     private void SettingsWindow_Closing(object? sender, System.ComponentModel.CancelEventArgs e)
@@ -599,6 +1024,11 @@ public partial class SettingsWindow : Window
         {
             e.Cancel = true;
             Hide();
+            return;
         }
+
+        _dictDownloadCts?.Cancel();
+        _dictDownloadCts?.Dispose();
+        _dictDownloadCts = null;
     }
 }

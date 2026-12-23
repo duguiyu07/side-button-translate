@@ -17,11 +17,15 @@ internal sealed class BinaryDictionaryIndex : IDisposable
     private readonly Func<string, string> _toSimplified;
     private readonly Func<string, string> _toTraditional;
 
+    public string FilePath { get; }
+    public string SourceName { get; }
     public int EntryCount { get; }
     private readonly uint _indexOffset;
 
     private BinaryDictionaryIndex(
         FileStream stream,
+        string filePath,
+        string sourceName,
         int entryCount,
         uint indexOffset,
         Func<string, string>? toSimplified,
@@ -29,6 +33,8 @@ internal sealed class BinaryDictionaryIndex : IDisposable
     {
         _stream = stream;
         _reader = new BinaryReader(stream, Encoding.UTF8, leaveOpen: true);
+        FilePath = filePath;
+        SourceName = sourceName;
         EntryCount = entryCount;
         _indexOffset = indexOffset;
         _toSimplified = toSimplified ?? Win32Methods.ToSimplifiedChinese;
@@ -38,7 +44,8 @@ internal sealed class BinaryDictionaryIndex : IDisposable
     public static BinaryDictionaryIndex? TryOpen(
         string filePath,
         Func<string, string>? toSimplified = null,
-        Func<string, string>? toTraditional = null)
+        Func<string, string>? toTraditional = null,
+        string? sourceName = null)
     {
         if (!File.Exists(filePath))
             return null;
@@ -46,6 +53,12 @@ internal sealed class BinaryDictionaryIndex : IDisposable
         try
         {
             var fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.Read);
+            if (fs.Length < HeaderSize)
+            {
+                fs.Dispose();
+                return null;
+            }
+
             using var br = new BinaryReader(fs, Encoding.ASCII, leaveOpen: true);
             byte[] magicBytes = br.ReadBytes(4);
             if (Encoding.ASCII.GetString(magicBytes) != Magic)
@@ -58,7 +71,14 @@ internal sealed class BinaryDictionaryIndex : IDisposable
             uint indexOffset = br.ReadUInt32();
             _ = br.ReadUInt32(); // dataOffset
 
-            return new BinaryDictionaryIndex(fs, (int)count, indexOffset, toSimplified, toTraditional);
+            if (indexOffset < HeaderSize || (long)indexOffset + (long)count * IndexEntrySize > fs.Length)
+            {
+                fs.Dispose();
+                return null;
+            }
+
+            string resolvedSource = string.IsNullOrWhiteSpace(sourceName) ? "本地词典" : sourceName;
+            return new BinaryDictionaryIndex(fs, filePath, resolvedSource, (int)count, indexOffset, toSimplified, toTraditional);
         }
         catch
         {
@@ -66,7 +86,69 @@ internal sealed class BinaryDictionaryIndex : IDisposable
         }
     }
 
+    internal static string GetLanguageTag(LanguageCode lang) => lang switch
+    {
+        LanguageCode.En => "en",
+        LanguageCode.ZhHans or LanguageCode.ZhHant => "zh",
+        LanguageCode.Ja => "ja",
+        LanguageCode.Es => "es",
+        LanguageCode.Fr => "fr",
+        LanguageCode.De => "de",
+        _ => string.Empty
+    };
+
     public DictionaryEntry? Lookup(string word, LanguageCode sourceLang, LanguageCode targetLang)
+    {
+        return LookupExactPair(word, sourceLang, targetLang)
+            ?? LookupLegacy(word, sourceLang, targetLang)
+            ?? LookupEnglishFallback(word, sourceLang, targetLang);
+    }
+
+    internal DictionaryEntry? LookupExactPair(string word, LanguageCode sourceLang, LanguageCode targetLang)
+    {
+        string srcTag = GetLanguageTag(sourceLang);
+        string tgtTag = GetLanguageTag(targetLang);
+        if (string.IsNullOrEmpty(srcTag) || string.IsNullOrEmpty(tgtTag))
+            return null;
+
+        return LookupWithPrefix(word, sourceLang, targetLang, $"{srcTag}->{tgtTag}:", preferEnglishDef: false);
+    }
+
+    internal DictionaryEntry? LookupLegacy(string word, LanguageCode sourceLang, LanguageCode targetLang)
+    {
+        string srcTag = GetLanguageTag(sourceLang);
+        if (string.IsNullOrEmpty(srcTag))
+            return null;
+
+        return LookupWithPrefix(word, sourceLang, targetLang, $"{srcTag}:", preferEnglishDef: false);
+    }
+
+    internal DictionaryEntry? LookupEnglishFallback(string word, LanguageCode sourceLang, LanguageCode targetLang)
+    {
+        string srcTag = GetLanguageTag(sourceLang);
+        if (string.IsNullOrEmpty(srcTag))
+            return null;
+
+        if (targetLang != LanguageCode.En && sourceLang != LanguageCode.En)
+        {
+            return LookupWithPrefix(word, sourceLang, targetLang, $"{srcTag}->en:", preferEnglishDef: false);
+        }
+
+        if (sourceLang == LanguageCode.En && !targetLang.IsChinese())
+        {
+            return LookupWithPrefix(word, sourceLang, targetLang, "en->en:", preferEnglishDef: false)
+                ?? LookupWithPrefix(word, sourceLang, targetLang, "en->zh:", preferEnglishDef: true);
+        }
+
+        return null;
+    }
+
+    private DictionaryEntry? LookupWithPrefix(
+        string word,
+        LanguageCode sourceLang,
+        LanguageCode targetLang,
+        string prefix,
+        bool preferEnglishDef)
     {
         if (string.IsNullOrWhiteSpace(word) || EntryCount == 0)
             return null;
@@ -78,21 +160,41 @@ internal sealed class BinaryDictionaryIndex : IDisposable
             {
                 foreach (string candidate in GenerateEnglishCandidates(trimmed))
                 {
-                    var found = BinarySearchKey("en:" + candidate, targetLang);
+                    var found = BinarySearchKey(prefix + candidate, targetLang, preferEnglishDef);
                     if (found is not null)
                         return found;
                 }
             }
             else if (sourceLang.IsChinese())
             {
-                var found = BinarySearchKey("zh:" + trimmed, targetLang);
+                var found = BinarySearchKey(prefix + trimmed, targetLang, preferEnglishDef);
                 if (found is not null)
                     return found;
 
                 string simp = _toSimplified(trimmed);
                 if (!string.Equals(simp, trimmed, StringComparison.Ordinal))
                 {
-                    found = BinarySearchKey("zh:" + simp, targetLang);
+                    found = BinarySearchKey(prefix + simp, targetLang, preferEnglishDef);
+                    if (found is not null)
+                        return found;
+                }
+            }
+            else if (sourceLang == LanguageCode.Ja)
+            {
+                var found = BinarySearchKey(prefix + trimmed, targetLang, preferEnglishDef);
+                if (found is not null)
+                    return found;
+            }
+            else if (sourceLang is LanguageCode.Es or LanguageCode.Fr or LanguageCode.De)
+            {
+                string lower = trimmed.ToLowerInvariant();
+                var found = BinarySearchKey(prefix + lower, targetLang, preferEnglishDef);
+                if (found is not null)
+                    return found;
+
+                if (!string.Equals(lower, trimmed, StringComparison.Ordinal))
+                {
+                    found = BinarySearchKey(prefix + trimmed, targetLang, preferEnglishDef);
                     if (found is not null)
                         return found;
                 }
@@ -102,7 +204,7 @@ internal sealed class BinaryDictionaryIndex : IDisposable
         return null;
     }
 
-    private DictionaryEntry? BinarySearchKey(string prefixedKey, LanguageCode targetLang)
+    private DictionaryEntry? BinarySearchKey(string prefixedKey, LanguageCode targetLang, bool preferEnglishDef = false)
     {
         byte[] targetBytes = Encoding.UTF8.GetBytes(prefixedKey);
         int low = 0;
@@ -127,7 +229,7 @@ internal sealed class BinaryDictionaryIndex : IDisposable
             {
                 _stream.Seek(valOffset, SeekOrigin.Begin);
                 byte[] valBytes = _reader.ReadBytes((int)valLen);
-                return ParsePayload(valBytes, targetLang);
+                return ParsePayload(valBytes, targetLang, preferEnglishDef);
             }
             if (cmp < 0)
                 low = mid + 1;
@@ -138,7 +240,7 @@ internal sealed class BinaryDictionaryIndex : IDisposable
         return null;
     }
 
-    private DictionaryEntry? ParsePayload(byte[] jsonBytes, LanguageCode targetLang)
+    private DictionaryEntry? ParsePayload(byte[] jsonBytes, LanguageCode targetLang, bool preferEnglishDef = false)
     {
         try
         {
@@ -149,14 +251,22 @@ internal sealed class BinaryDictionaryIndex : IDisposable
             string trans = root.TryGetProperty("t", out var tProp) ? tProp.GetString() ?? "" : "";
             string? eng = root.TryGetProperty("e", out var eProp) ? eProp.GetString() : null;
 
-            string body = trans;
-            if (string.IsNullOrWhiteSpace(body) && !string.IsNullOrWhiteSpace(eng))
-                body = eng;
+            string body;
+            if (preferEnglishDef)
+            {
+                body = !string.IsNullOrWhiteSpace(eng) ? eng : string.Empty;
+            }
+            else
+            {
+                body = trans;
+                if (string.IsNullOrWhiteSpace(body) && !string.IsNullOrWhiteSpace(eng))
+                    body = eng;
+            }
 
             if (string.IsNullOrWhiteSpace(body))
                 return null;
 
-            if (targetLang == LanguageCode.ZhHant)
+            if (!preferEnglishDef && targetLang == LanguageCode.ZhHant)
                 body = _toTraditional(body);
 
             return new DictionaryEntry(
@@ -164,7 +274,7 @@ internal sealed class BinaryDictionaryIndex : IDisposable
                 Phonetic: string.IsNullOrWhiteSpace(phonetic) ? null : phonetic,
                 Definition: body.Trim(),
                 EnglishDefinition: string.IsNullOrWhiteSpace(eng) ? null : eng.Trim(),
-                SourceName: "本地词典");
+                SourceName: SourceName);
         }
         catch
         {
@@ -246,6 +356,7 @@ internal sealed class BinaryDictionaryIndex : IDisposable
                 byte[] v = Encoding.UTF8.GetBytes(payload);
                 return (KeyBytes: k, ValBytes: v);
             })
+            .Where(x => x.KeyBytes.Length > 0 && x.KeyBytes.Length <= ushort.MaxValue)
             .OrderBy(x => x.KeyBytes, ByteSpanComparer.Instance)
             .ToList();
 
@@ -261,44 +372,67 @@ internal sealed class BinaryDictionaryIndex : IDisposable
         uint indexOffset = HeaderSize;
         uint dataOffset = indexOffset + entryCount * IndexEntrySize;
 
-        Directory.CreateDirectory(Path.GetDirectoryName(outputPath)!);
-        using var fs = new FileStream(outputPath, FileMode.Create, FileAccess.Write, FileShare.None);
-        using var bw = new BinaryWriter(fs, Encoding.UTF8);
+        string? dir = Path.GetDirectoryName(outputPath);
+        if (!string.IsNullOrEmpty(dir))
+            Directory.CreateDirectory(dir);
 
-        // Header
-        bw.Write(Encoding.ASCII.GetBytes(Magic));
-        bw.Write(entryCount);
-        bw.Write(indexOffset);
-        bw.Write(dataOffset);
-
-        // Reserve index table space
-        bw.Write(new byte[entryCount * IndexEntrySize]);
-
-        var offsets = new (uint KeyOffset, ushort KeyLen, uint ValOffset, uint ValLen)[unique.Count];
-        uint cursor = dataOffset;
-        for (int i = 0; i < unique.Count; i++)
+        string tempPath = outputPath + ".tmp";
+        try
         {
-            byte[] k = unique[i].KeyBytes;
-            byte[] v = unique[i].ValBytes;
-            uint kOff = cursor;
-            bw.Write(k);
-            cursor += (uint)k.Length;
+            using (var fs = new FileStream(tempPath, FileMode.Create, FileAccess.Write, FileShare.None))
+            using (var bw = new BinaryWriter(fs, Encoding.UTF8))
+            {
+                // Header
+                bw.Write(Encoding.ASCII.GetBytes(Magic));
+                bw.Write(entryCount);
+                bw.Write(indexOffset);
+                bw.Write(dataOffset);
 
-            uint vOff = cursor;
-            bw.Write(v);
-            cursor += (uint)v.Length;
+                // Reserve index table space
+                bw.Write(new byte[entryCount * IndexEntrySize]);
 
-            offsets[i] = (kOff, (ushort)k.Length, vOff, (uint)v.Length);
+                var offsets = new (uint KeyOffset, ushort KeyLen, uint ValOffset, uint ValLen)[unique.Count];
+                uint cursor = dataOffset;
+                for (int i = 0; i < unique.Count; i++)
+                {
+                    byte[] k = unique[i].KeyBytes;
+                    byte[] v = unique[i].ValBytes;
+                    uint kOff = cursor;
+                    bw.Write(k);
+                    cursor += (uint)k.Length;
+
+                    uint vOff = cursor;
+                    bw.Write(v);
+                    cursor += (uint)v.Length;
+
+                    offsets[i] = (kOff, (ushort)k.Length, vOff, (uint)v.Length);
+                }
+
+                fs.Seek(indexOffset, SeekOrigin.Begin);
+                for (int i = 0; i < offsets.Length; i++)
+                {
+                    bw.Write(offsets[i].KeyOffset);
+                    bw.Write(offsets[i].KeyLen);
+                    bw.Write((ushort)0);
+                    bw.Write(offsets[i].ValOffset);
+                    bw.Write(offsets[i].ValLen);
+                }
+            }
+
+            File.Move(tempPath, outputPath, overwrite: true);
         }
-
-        fs.Seek(indexOffset, SeekOrigin.Begin);
-        for (int i = 0; i < offsets.Length; i++)
+        catch
         {
-            bw.Write(offsets[i].KeyOffset);
-            bw.Write(offsets[i].KeyLen);
-            bw.Write((ushort)0);
-            bw.Write(offsets[i].ValOffset);
-            bw.Write(offsets[i].ValLen);
+            try
+            {
+                if (File.Exists(tempPath))
+                    File.Delete(tempPath);
+            }
+            catch
+            {
+                // Ignore cleanup error.
+            }
+            throw;
         }
     }
 

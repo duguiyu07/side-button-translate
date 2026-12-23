@@ -11,17 +11,31 @@ namespace SideButtonTranslate.Services;
 
 internal sealed class DictionaryService : IDisposable
 {
+    private string _dataDirectory;
     private readonly string _cachePath;
     private readonly HttpClient _http;
+    private readonly PresetDictionaryService _presetService;
     private readonly ConcurrentDictionary<string, DictionaryEntry> _cache = new(StringComparer.OrdinalIgnoreCase);
     private readonly object _cacheWriteLock = new();
-    private BinaryDictionaryIndex? _offlineIndex;
+    private readonly object _indexLock = new();
+    private readonly List<(LocalDictionaryInfo Info, BinaryDictionaryIndex Index)> _offlineIndices = new();
 
-    public int OfflineEntryCount => _offlineIndex?.EntryCount ?? 0;
-    public bool HasOfflineDictionary => _offlineIndex is not null && _offlineIndex.EntryCount > 0;
+    public string DictionariesDirectory => Path.Combine(_dataDirectory, "dictionaries");
+
+    public int OfflineEntryCount
+    {
+        get
+        {
+            lock (_indexLock)
+                return _offlineIndices.Sum(item => item.Index.EntryCount);
+        }
+    }
+
+    public bool HasOfflineDictionary => OfflineEntryCount > 0;
 
     public DictionaryService(string dataDirectory, HttpClient? httpClient = null)
     {
+        _dataDirectory = dataDirectory;
         _cachePath = Path.Combine(dataDirectory, "dict_cache.json");
         _http = httpClient ?? new HttpClient(new SocketsHttpHandler
         {
@@ -30,30 +44,235 @@ internal sealed class DictionaryService : IDisposable
         {
             Timeout = TimeSpan.FromMilliseconds(2800)
         };
+        _presetService = new PresetDictionaryService();
 
         LoadCache();
-        ReloadOfflineIndex(dataDirectory);
+        ReloadOfflineIndices();
+    }
+
+    public IReadOnlyList<LocalDictionaryInfo> GetLocalDictionaries()
+    {
+        lock (_indexLock)
+            return _offlineIndices.Select(item => item.Info).ToList();
     }
 
     public void ReloadOfflineIndex(string dataDirectory)
     {
-        _offlineIndex?.Dispose();
-        _offlineIndex = null;
+        if (!string.IsNullOrWhiteSpace(dataDirectory))
+            _dataDirectory = dataDirectory;
+        ReloadOfflineIndices();
+    }
 
-        string[] candidates =
-        [
-            Path.Combine(dataDirectory, "dict.bin"),
-            Path.Combine(AppContext.BaseDirectory, "dict.bin")
-        ];
+    public void ReloadOfflineIndices()
+    {
+        var candidates = new List<(string FullPath, bool IsBundled)>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-        foreach (string path in candidates)
+        void TryAddCandidate(string rawPath, bool isBundled)
         {
-            var idx = BinaryDictionaryIndex.TryOpen(path);
-            if (idx is not null)
+            try
             {
-                _offlineIndex = idx;
-                break;
+                if (!File.Exists(rawPath))
+                    return;
+                string full = Path.GetFullPath(rawPath);
+                if (seen.Add(full))
+                    candidates.Add((full, isBundled));
             }
+            catch
+            {
+                // Ignore invalid paths.
+            }
+        }
+
+        string dictsDir = DictionariesDirectory;
+        if (Directory.Exists(dictsDir))
+        {
+            try
+            {
+                foreach (string binFile in Directory.GetFiles(dictsDir, "*.bin")
+                             .OrderBy(p => Path.GetFileName(p), StringComparer.OrdinalIgnoreCase))
+                {
+                    TryAddCandidate(binFile, isBundled: false);
+                }
+            }
+            catch
+            {
+                // Ignore directory enumeration errors.
+            }
+        }
+
+        TryAddCandidate(Path.Combine(_dataDirectory, "dict.bin"), isBundled: false);
+
+        string bundledPath = Path.Combine(AppContext.BaseDirectory, "dict.bin");
+        bool isBundledAppDir = !IsInsideDirectory(bundledPath, _dataDirectory);
+        TryAddCandidate(bundledPath, isBundled: isBundledAppDir);
+
+        lock (_indexLock)
+        {
+            foreach (var item in _offlineIndices)
+                item.Index.Dispose();
+            _offlineIndices.Clear();
+
+            foreach (var (fullPath, isBundled) in candidates)
+            {
+                string fileName = Path.GetFileName(fullPath);
+                string stem = Path.GetFileNameWithoutExtension(fullPath);
+                var presetMatch = PresetDictionaryCatalog.FindByFileName(fileName);
+                string displayName = presetMatch is not null
+                    ? PresetDictionaryCatalog.GetLocalizedDisplayName(presetMatch)
+                    : (string.Equals(stem, "dict", StringComparison.OrdinalIgnoreCase) ? "本地词典" : stem);
+
+                var idx = BinaryDictionaryIndex.TryOpen(fullPath, sourceName: displayName);
+                if (idx is null)
+                    continue;
+
+                long sizeBytes = 0;
+                try
+                {
+                    sizeBytes = new FileInfo(fullPath).Length;
+                }
+                catch
+                {
+                    // Non-fatal.
+                }
+
+                var info = new LocalDictionaryInfo(
+                    Id: fullPath.ToLowerInvariant(),
+                    Name: displayName,
+                    FilePath: fullPath,
+                    EntryCount: idx.EntryCount,
+                    FileSizeBytes: sizeBytes,
+                    IsBundled: isBundled);
+                _offlineIndices.Add((info, idx));
+            }
+        }
+    }
+
+    public bool IsPresetInstalled(string presetId)
+    {
+        var preset = PresetDictionaryCatalog.FindById(presetId);
+        if (preset is null)
+            return false;
+
+        lock (_indexLock)
+        {
+            return _offlineIndices.Any(item =>
+                string.Equals(Path.GetFileName(item.Info.FilePath), preset.FileName, StringComparison.OrdinalIgnoreCase));
+        }
+    }
+
+    public async Task<LocalDictionaryInfo> DownloadPresetDictionaryAsync(
+        PresetDictionaryInfo preset,
+        IProgress<DictionaryDownloadProgress>? progress = null,
+        CancellationToken ct = default)
+    {
+        string destPath = await _presetService
+            .DownloadAndBuildAsync(preset, DictionariesDirectory, progress, ct)
+            .ConfigureAwait(false);
+
+        ReloadOfflineIndices();
+
+        string fullDest = Path.GetFullPath(destPath);
+        var match = GetLocalDictionaries()
+            .FirstOrDefault(d => string.Equals(Path.GetFullPath(d.FilePath), fullDest, StringComparison.OrdinalIgnoreCase));
+
+        return match ?? throw new InvalidOperationException("Downloaded dictionary failed to load.");
+    }
+
+    public async Task<LocalDictionaryInfo> ImportDictionaryAsync(string sourceFilePath, CancellationToken ct = default)
+    {
+        string destPath = await Task.Run(
+            () => LocalDictionaryImporter.ImportToDirectory(sourceFilePath, DictionariesDirectory, ct),
+            ct).ConfigureAwait(false);
+
+        ReloadOfflineIndices();
+
+        string fullDest = Path.GetFullPath(destPath);
+        var match = GetLocalDictionaries()
+            .FirstOrDefault(d => string.Equals(Path.GetFullPath(d.FilePath), fullDest, StringComparison.OrdinalIgnoreCase));
+
+        return match ?? throw new InvalidOperationException("Imported dictionary failed to load.");
+    }
+
+    public bool RemoveDictionary(string filePath)
+    {
+        if (string.IsNullOrWhiteSpace(filePath))
+            return false;
+
+        string fullPath = Path.GetFullPath(filePath);
+        bool removedFromMemory = false;
+
+        lock (_indexLock)
+        {
+            int idx = _offlineIndices.FindIndex(item =>
+                string.Equals(Path.GetFullPath(item.Info.FilePath), fullPath, StringComparison.OrdinalIgnoreCase));
+            if (idx >= 0)
+            {
+                _offlineIndices[idx].Index.Dispose();
+                _offlineIndices.RemoveAt(idx);
+                removedFromMemory = true;
+            }
+        }
+
+        try
+        {
+            if (File.Exists(fullPath))
+            {
+                File.Delete(fullPath);
+                return true;
+            }
+            return removedFromMemory;
+        }
+        catch
+        {
+            ReloadOfflineIndices();
+            throw;
+        }
+    }
+
+    private DictionaryEntry? LookupOffline(string word, LanguageCode sourceLang, LanguageCode targetLang)
+    {
+        lock (_indexLock)
+        {
+            // Pass 1: exact source->target pair matches
+            for (int i = 0; i < _offlineIndices.Count; i++)
+            {
+                var hit = _offlineIndices[i].Index.LookupExactPair(word, sourceLang, targetLang);
+                if (hit is not null)
+                    return hit;
+            }
+
+            // Pass 2: legacy single-language-prefix keys (user-imported / build_dict.py)
+            for (int i = 0; i < _offlineIndices.Count; i++)
+            {
+                var hit = _offlineIndices[i].Index.LookupLegacy(word, sourceLang, targetLang);
+                if (hit is not null)
+                    return hit;
+            }
+
+            // Pass 3: English bridge fallback (e.g. ja->en for ja->zh, or ECDICT English def)
+            for (int i = 0; i < _offlineIndices.Count; i++)
+            {
+                var hit = _offlineIndices[i].Index.LookupEnglishFallback(word, sourceLang, targetLang);
+                if (hit is not null)
+                    return hit;
+            }
+        }
+        return null;
+    }
+
+    private static bool IsInsideDirectory(string filePath, string directoryPath)
+    {
+        try
+        {
+            string normFile = Path.GetFullPath(filePath);
+            string normDir = Path.GetFullPath(directoryPath)
+                .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
+            return normFile.StartsWith(normDir, StringComparison.OrdinalIgnoreCase);
+        }
+        catch
+        {
+            return false;
         }
     }
 
@@ -68,10 +287,10 @@ internal sealed class DictionaryService : IDisposable
         if (string.IsNullOrEmpty(clean))
             return null;
 
-        // Tier 1: Local binary dictionary (< 1ms)
-        if (useOfflineDict && _offlineIndex is not null)
+        // Tier 1: Local binary dictionaries (< 1ms)
+        if (useOfflineDict)
         {
-            var localHit = _offlineIndex.Lookup(clean, sourceLang, targetLang);
+            var localHit = LookupOffline(clean, sourceLang, targetLang);
             if (localHit is not null)
                 return localHit;
         }
@@ -609,7 +828,13 @@ internal sealed class DictionaryService : IDisposable
 
     public void Dispose()
     {
-        _offlineIndex?.Dispose();
+        lock (_indexLock)
+        {
+            foreach (var item in _offlineIndices)
+                item.Index.Dispose();
+            _offlineIndices.Clear();
+        }
+        _presetService.Dispose();
         _http.Dispose();
     }
 }
