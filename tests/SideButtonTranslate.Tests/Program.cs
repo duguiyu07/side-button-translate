@@ -5,7 +5,11 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Windows;
 using SideButtonTranslate.Models;
+using SideButtonTranslate.Native;
 using SideButtonTranslate.Services;
+using Drawing = System.Drawing;
+using Drawing2D = System.Drawing.Drawing2D;
+using Imaging = System.Drawing.Imaging;
 
 namespace SideButtonTranslate.Tests;
 
@@ -49,7 +53,11 @@ internal static class Program
             ("LocalizationAndDefaultsTests.AllLanguagesComplete", TestLocalizationAndDefaults),
             ("UpdateServiceTests.VersionParsingAssetsAndSafety", TestUpdateService),
             ("LocalDictionaryManagerTests.ImportLookupAndRemove", TestLocalDictionaryManager),
-            ("PresetDictionaryTests.ParsersPairRoutingAndLanguagePrompt", TestPresetDictionaries)
+            ("PresetDictionaryTests.ParsersPairRoutingAndLanguagePrompt", TestPresetDictionaries),
+            ("ForegroundAppGuardTests.NormalizationTerminalsFullscreenAndBlacklist", TestForegroundAppGuard),
+            ("HotkeyBindingTests.ValidationFormattingAndSettingsClone", TestHotkeyBinding),
+            ("SideButtonGestureTests.ClickDragThresholdAndCancel", TestSideButtonGestureTracker),
+            ("WindowsOcrTests.CjkNormalizationAndLiveBitmapRecognition", TestWindowsOcr)
         };
 
         int passed = 0;
@@ -728,5 +736,151 @@ internal static class Program
             if (Directory.Exists(tempRoot))
                 Directory.Delete(tempRoot, recursive: true);
         }
+    }
+
+    private static void TestForegroundAppGuard()
+    {
+        // Normalization
+        Assert.Equal("windowsterminal", ForegroundAppGuard.NormalizeProcessName("WindowsTerminal.exe"), "Strips .exe and lowercases");
+        Assert.Equal("notepad", ForegroundAppGuard.NormalizeProcessName(@"C:\Windows\System32\notepad.EXE"), "Strips path and uppercase .EXE");
+        Assert.Equal("my-game", ForegroundAppGuard.NormalizeProcessName("  \"my-game.exe\"  "), "Trims quotes and whitespace");
+        Assert.Equal("", ForegroundAppGuard.NormalizeProcessName("   "), "Whitespace normalizes to empty");
+
+        var settings = new AppSettings
+        {
+            EnableAppExclusions = true,
+            ProtectTerminals = true,
+            AutoPauseInFullscreen = true,
+            ExcludedProcesses = ["Photoshop.exe", "cs2"]
+        };
+
+        Assert.True(ForegroundAppGuard.ShouldBypass("WindowsTerminal", isFullscreen: false, settings), "Terminal bypassed when ProtectTerminals=true");
+        Assert.True(ForegroundAppGuard.ShouldBypass("pwsh.exe", isFullscreen: false, settings), "PowerShell 7 bypassed");
+        Assert.True(ForegroundAppGuard.ShouldBypass("cmd", isFullscreen: false, settings), "cmd bypassed");
+        Assert.True(ForegroundAppGuard.ShouldBypass("mintty", isFullscreen: false, settings), "Git Bash mintty bypassed");
+
+        Assert.True(ForegroundAppGuard.ShouldBypass("photoshop", isFullscreen: false, settings), "Custom blacklist match case-insensitive");
+        Assert.True(ForegroundAppGuard.ShouldBypass("CS2.exe", isFullscreen: false, settings), "Custom blacklist match strips .exe");
+        Assert.True(!ForegroundAppGuard.ShouldBypass("chrome", isFullscreen: false, settings), "Non-excluded windowed app allowed");
+
+        Assert.True(ForegroundAppGuard.ShouldBypass("chrome", isFullscreen: true, settings), "Fullscreen app paused when AutoPauseInFullscreen=true");
+        Assert.True(!ForegroundAppGuard.ShouldBypass("SideButtonTranslate", isFullscreen: true, settings), "Self process is never bypassed");
+
+        // Disabled flags
+        settings.ProtectTerminals = false;
+        Assert.True(!ForegroundAppGuard.ShouldBypass("WindowsTerminal", isFullscreen: false, settings), "Terminal allowed when ProtectTerminals=false");
+
+        settings.AutoPauseInFullscreen = false;
+        Assert.True(!ForegroundAppGuard.ShouldBypass("chrome", isFullscreen: true, settings), "Fullscreen allowed when AutoPauseInFullscreen=false");
+
+        settings.EnableAppExclusions = false;
+        Assert.True(!ForegroundAppGuard.ShouldBypass("photoshop", isFullscreen: false, settings), "Master switch off allows blacklisted app");
+    }
+
+    private static void TestHotkeyBinding()
+    {
+        Assert.True(HotkeyBinding.IsValid(HotkeyBinding.ModControl | HotkeyBinding.ModAlt, 0x54), "Ctrl+Alt+T is valid");
+        Assert.True(HotkeyBinding.IsValid(HotkeyBinding.ModAlt, 0x51), "Alt+Q is valid");
+        Assert.True(HotkeyBinding.IsValid(0, 0x77), "F8 without modifier is valid");
+        Assert.True(!HotkeyBinding.IsValid(0, 0x54), "Bare letter T without modifier is invalid");
+        Assert.True(!HotkeyBinding.IsValid(HotkeyBinding.ModControl, 0x11), "Modifier-only Ctrl is invalid");
+        Assert.True(!HotkeyBinding.IsValid(HotkeyBinding.ModControl, 0x1B), "Esc hotkey is invalid");
+        Assert.True(!HotkeyBinding.IsValid(HotkeyBinding.ModControl, 0), "Zero vkCode is invalid");
+
+        Assert.Equal("Ctrl + Alt + T", HotkeyBinding.FormatDisplay(HotkeyBinding.ModControl | HotkeyBinding.ModAlt, 0x54), "Formats Ctrl + Alt + T");
+        Assert.Equal("Alt + Q", HotkeyBinding.FormatDisplay(HotkeyBinding.ModAlt, 0x51), "Formats Alt + Q");
+        Assert.Equal("Ctrl + Shift + F8", HotkeyBinding.FormatDisplay(HotkeyBinding.ModControl | HotkeyBinding.ModShift, 0x77), "Formats Ctrl + Shift + F8");
+
+        var original = new AppSettings
+        {
+            ExcludedProcesses = ["code", "obsidian"],
+            EnableHotkey = true,
+            HotkeyModifiers = HotkeyBinding.ModAlt,
+            HotkeyKey = 0x51,
+            EnableDragOcr = false,
+            OcrLanguageTag = "en-US"
+        };
+        var clone = original.Clone();
+        clone.ExcludedProcesses.Add("vlc");
+        Assert.Equal(2, original.ExcludedProcesses.Count, "Clone makes defensive copy of ExcludedProcesses");
+        Assert.Equal(3, clone.ExcludedProcesses.Count, "Mutating clone does not affect original");
+        Assert.Equal(0x51u, clone.HotkeyKey, "HotkeyKey cloned");
+        Assert.Equal("en-US", clone.OcrLanguageTag, "OcrLanguageTag cloned");
+    }
+
+    private static void TestSideButtonGestureTracker()
+    {
+        var tracker = new SideButtonGestureTracker();
+
+        // 1. Short click below threshold
+        tracker.OnDown(100, 100);
+        var tinyMove = tracker.OnMove(105, 105, dragOcrEnabled: true); // sqrt(50) < 12
+        Assert.Equal(GestureMoveKind.None, tinyMove.Kind, "Small jitter stays a click");
+        var clickUp = tracker.OnUp(105, 105);
+        Assert.Equal(GestureUpKind.Clicked, clickUp.Kind, "Up before threshold emits Clicked");
+
+        // 2. Drag past threshold completes OCR drag
+        tracker.OnDown(100, 100);
+        var startMove = tracker.OnMove(120, 100, dragOcrEnabled: true); // 20 >= 12
+        Assert.Equal(GestureMoveKind.DragStarted, startMove.Kind, "Movement >= 12px emits DragStarted");
+        Assert.Equal(100, startMove.StartX, "StartX preserved");
+        var contMove = tracker.OnMove(250, 180, dragOcrEnabled: true);
+        Assert.Equal(GestureMoveKind.DragMoved, contMove.Kind, "Subsequent move emits DragMoved");
+        var dragUp = tracker.OnUp(250, 180);
+        Assert.Equal(GestureUpKind.DragCompleted, dragUp.Kind, "Up after drag emits DragCompleted");
+        Assert.Equal(100, dragUp.StartX, "DragCompleted StartX matches");
+        Assert.Equal(250, dragUp.EndX, "DragCompleted EndX matches");
+
+        // 3. Cancelled drag suppresses completion and click
+        tracker.OnDown(100, 100);
+        Assert.Equal(GestureMoveKind.DragStarted, tracker.OnMove(130, 130, dragOcrEnabled: true).Kind, "Drag started before cancel");
+        Assert.True(tracker.OnCancel(), "OnCancel returns true when dragging");
+        Assert.Equal(GestureUpKind.Cancelled, tracker.OnUp(130, 130).Kind, "Up after cancel emits Cancelled");
+
+        // 4. Drag OCR disabled always yields Clicked
+        tracker.OnDown(100, 100);
+        Assert.Equal(GestureMoveKind.None, tracker.OnMove(300, 300, dragOcrEnabled: false).Kind, "Drag ignored when disabled");
+        Assert.Equal(GestureUpKind.Clicked, tracker.OnUp(300, 300).Kind, "Up yields Clicked when drag OCR disabled");
+    }
+
+    private static void TestWindowsOcr()
+    {
+        // CJK inner space compaction while keeping Latin spaces intact
+        string normalized = WindowsOcrService.NormalizeOcrLines([
+            "你 好 世 界",
+            "  ",
+            "Hello   World",
+            "日 本 語 テ ス ト"
+        ]);
+        Assert.Equal("你好世界\nHello   World\n日本語テスト", normalized, "CJK spaces removed while Latin spaces preserved");
+
+        // Live Windows native OCR smoke test
+        var ocr = new WindowsOcrService();
+        var available = ocr.GetAvailableLanguages();
+        Assert.True(available.Count > 0, "At least one Windows OCR language pack is installed");
+        Console.WriteLine($"  [INFO] OCR languages available: {string.Join(", ", available.Select(l => l.LanguageTag))}");
+
+        using var bmp = new Drawing.Bitmap(460, 120, Imaging.PixelFormat.Format32bppPArgb);
+        using (var g = Drawing.Graphics.FromImage(bmp))
+        {
+            g.Clear(Drawing.Color.White);
+            g.TextRenderingHint = Drawing.Text.TextRenderingHint.AntiAliasGridFit;
+            g.SmoothingMode = Drawing2D.SmoothingMode.AntiAlias;
+            using var font = new Drawing.Font("Segoe UI", 36f, Drawing.FontStyle.Bold, Drawing.GraphicsUnit.Pixel);
+            g.DrawString("Hello World", font, Drawing.Brushes.Black, new Drawing.PointF(24, 30));
+        }
+
+        var settings = new AppSettings
+        {
+            MyLanguage = LanguageCode.ZhHans,
+            SecondLanguage = LanguageCode.En,
+            OcrLanguageTag = "auto"
+        };
+        string recognized = ocr.RecognizeBitmapAsync(bmp, settings, CancellationToken.None).GetAwaiter().GetResult();
+        Console.WriteLine($"  [INFO] OCR recognized: \"{recognized}\"");
+        Assert.True(
+            recognized.Contains("Hello", StringComparison.OrdinalIgnoreCase) &&
+            recognized.Contains("World", StringComparison.OrdinalIgnoreCase),
+            $"Live OCR should recognize 'Hello World', got '{recognized}'");
     }
 }

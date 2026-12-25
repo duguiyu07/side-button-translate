@@ -52,6 +52,7 @@ internal sealed class SettingsService
                         loaded.MyLanguage = LanguageCode.ZhHans;
                         loaded.SecondLanguage = LanguageCode.En;
                     }
+                    NormalizeExtendedFields(loaded);
                     return loaded;
                 }
             }
@@ -68,6 +69,7 @@ internal sealed class SettingsService
     {
         var copy = updated.Clone();
         copy.FontSize = Math.Clamp(copy.FontSize, 11.0, 18.0);
+        NormalizeExtendedFields(copy);
         copy.EncryptedApiKey = Win32Methods.ProtectString(copy.ApiKey);
 
         Directory.CreateDirectory(DataDirectory);
@@ -77,6 +79,40 @@ internal sealed class SettingsService
         ApplyAutoStart(copy.LaunchAtStartup);
         Current = copy;
         SettingsChanged?.Invoke(copy);
+    }
+
+    private static void NormalizeExtendedFields(AppSettings settings)
+    {
+        settings.ExcludedProcesses = NormalizeProcessList(settings.ExcludedProcesses);
+
+        if (!HotkeyBinding.IsValid(settings.HotkeyModifiers, settings.HotkeyKey))
+        {
+            settings.HotkeyModifiers = HotkeyBinding.DefaultModifiers;
+            settings.HotkeyKey = HotkeyBinding.DefaultKey;
+        }
+
+        if (string.IsNullOrWhiteSpace(settings.OcrLanguageTag))
+            settings.OcrLanguageTag = "auto";
+    }
+
+    private static List<string> NormalizeProcessList(IEnumerable<string>? rawList)
+    {
+        if (rawList is null)
+            return [];
+
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var result = new List<string>();
+        foreach (string raw in rawList)
+        {
+            string norm = ForegroundAppGuard.NormalizeProcessName(raw);
+            if (string.IsNullOrEmpty(norm) || string.Equals(norm, "sidebuttontranslate", StringComparison.OrdinalIgnoreCase))
+                continue;
+            if (seen.Add(norm))
+                result.Add(norm);
+        }
+
+        result.Sort(StringComparer.OrdinalIgnoreCase);
+        return result;
     }
 
     public static void ApplyAutoStart(bool enable)

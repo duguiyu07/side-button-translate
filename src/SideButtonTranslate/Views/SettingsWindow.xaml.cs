@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
 using Microsoft.Win32;
@@ -16,7 +17,9 @@ public partial class SettingsWindow : Window
     private readonly SettingsService _settingsService;
     private readonly DictionaryService _dictionaryService;
     private readonly LlmTranslationService _llmService;
+    private readonly WindowsOcrService _ocrService;
     private readonly UpdateService _updateService;
+    private readonly Action<bool> _setHotkeyRecording;
     private readonly Action _requestShutdown;
 
     private bool _isLoading;
@@ -26,6 +29,10 @@ public partial class SettingsWindow : Window
     private bool _isDownloadingUpdate;
     private bool _isImportingDict;
     private bool _isDownloadingDict;
+    private bool _isRecordingHotkey;
+    private uint _draftHotkeyModifiers = HotkeyBinding.DefaultModifiers;
+    private uint _draftHotkeyKey = HotkeyBinding.DefaultKey;
+    private List<string> _draftExcludedProcesses = [];
     private string? _downloadingPresetId;
     private string _dictDownloadProgressText = string.Empty;
     private double _dictDownloadPercent;
@@ -41,6 +48,8 @@ public partial class SettingsWindow : Window
     public bool AllowCloseToExit { get; set; }
 
     private sealed record LanguageOption(LanguageCode Code, string Name);
+    private sealed record OcrLangComboItem(string Tag, string DisplayName);
+    private sealed record ExcludedProcessListItem(string Name, bool ShowTopDivider);
     private sealed record ProviderOption(string Id, string DisplayName, string BaseUrl, string DefaultModel);
     private sealed record LocalDictionaryListItem(
         string Name,
@@ -66,6 +75,7 @@ public partial class SettingsWindow : Window
         "Str_SectionGeneral",
         "Str_SectionLlm",
         "Str_SectionDictionary",
+        "Str_SectionExclusions",
         "Str_SectionAppearance",
         "Str_SectionUpdates"
     ];
@@ -74,14 +84,18 @@ public partial class SettingsWindow : Window
         SettingsService settingsService,
         DictionaryService dictionaryService,
         LlmTranslationService llmService,
+        WindowsOcrService ocrService,
         UpdateService updateService,
+        Action<bool> setHotkeyRecording,
         Action requestShutdown,
         bool isCurrentDark)
     {
         _settingsService = settingsService;
         _dictionaryService = dictionaryService;
         _llmService = llmService;
+        _ocrService = ocrService;
         _updateService = updateService;
+        _setHotkeyRecording = setHotkeyRecording;
         _requestShutdown = requestShutdown;
         _isCurrentDark = isCurrentDark;
 
@@ -106,22 +120,25 @@ public partial class SettingsWindow : Window
 
     private void SelectPage(int index)
     {
-        index = Math.Clamp(index, 0, 4);
+        StopHotkeyRecording();
+        index = Math.Clamp(index, 0, 5);
         _activePageIndex = index;
 
         PageGeneral.Visibility = index == 0 ? Visibility.Visible : Visibility.Collapsed;
         PageLlm.Visibility = index == 1 ? Visibility.Visible : Visibility.Collapsed;
         PageDictionary.Visibility = index == 2 ? Visibility.Visible : Visibility.Collapsed;
-        PageAppearance.Visibility = index == 3 ? Visibility.Visible : Visibility.Collapsed;
-        PageUpdates.Visibility = index == 4 ? Visibility.Visible : Visibility.Collapsed;
+        PageExclusions.Visibility = index == 3 ? Visibility.Visible : Visibility.Collapsed;
+        PageAppearance.Visibility = index == 4 ? Visibility.Visible : Visibility.Collapsed;
+        PageUpdates.Visibility = index == 5 ? Visibility.Visible : Visibility.Collapsed;
 
         RadioButton? targetNav = index switch
         {
             0 => NavGeneralRadio,
             1 => NavLlmRadio,
             2 => NavDictionaryRadio,
-            3 => NavAppearanceRadio,
-            4 => NavUpdatesRadio,
+            3 => NavExclusionsRadio,
+            4 => NavAppearanceRadio,
+            5 => NavUpdatesRadio,
             _ => NavGeneralRadio
         };
         if (targetNav is not null && targetNav.IsChecked != true)
@@ -141,8 +158,9 @@ public partial class SettingsWindow : Window
             _ when ReferenceEquals(sender, NavGeneralRadio) => 0,
             _ when ReferenceEquals(sender, NavLlmRadio) => 1,
             _ when ReferenceEquals(sender, NavDictionaryRadio) => 2,
-            _ when ReferenceEquals(sender, NavAppearanceRadio) => 3,
-            _ when ReferenceEquals(sender, NavUpdatesRadio) => 4,
+            _ when ReferenceEquals(sender, NavExclusionsRadio) => 3,
+            _ when ReferenceEquals(sender, NavAppearanceRadio) => 4,
+            _ when ReferenceEquals(sender, NavUpdatesRadio) => 5,
             _ => 0
         };
         SelectPage(index);
@@ -163,6 +181,7 @@ public partial class SettingsWindow : Window
     private void RebuildLocalizedOptionLists()
     {
         string? selectedProviderId = ProviderCombo.SelectedValue as string;
+        string? selectedOcrTag = OcrLanguageCombo.SelectedValue as string;
 
         bool wasLoading = _isLoading;
         _isLoading = true;
@@ -178,6 +197,26 @@ public partial class SettingsWindow : Window
 
             if (!string.IsNullOrEmpty(selectedProviderId))
                 ProviderCombo.SelectedValue = selectedProviderId;
+
+            var ocrItems = new List<OcrLangComboItem>
+            {
+                new("auto", LocalizationService.Get("Str_OcrLangAuto"))
+            };
+            foreach (var lang in _ocrService.GetAvailableLanguages())
+            {
+                ocrItems.Add(new OcrLangComboItem(lang.LanguageTag, lang.DisplayName));
+            }
+            OcrLanguageCombo.ItemsSource = ocrItems;
+            if (!string.IsNullOrEmpty(selectedOcrTag) &&
+                ocrItems.Any(i => string.Equals(i.Tag, selectedOcrTag, StringComparison.OrdinalIgnoreCase)))
+            {
+                OcrLanguageCombo.SelectedValue = ocrItems
+                    .First(i => string.Equals(i.Tag, selectedOcrTag, StringComparison.OrdinalIgnoreCase)).Tag;
+            }
+            else
+            {
+                OcrLanguageCombo.SelectedValue = "auto";
+            }
         }
         finally
         {
@@ -190,6 +229,7 @@ public partial class SettingsWindow : Window
         RebuildLocalizedOptionLists();
         PageTitleText.Text = LocalizationService.Get(PageTitleKeys[_activePageIndex]);
         UpdateRoutePreview();
+        UpdateHotkeyRecorderUi();
         RefreshDictionaryList(reloadFromDisk: false);
         RefreshVersionAndUpdateLocalization();
     }
@@ -220,6 +260,32 @@ public partial class SettingsWindow : Window
             BackSideRadio.IsChecked = s.TriggerButton == MouseSideButton.Back;
             ForwardSideRadio.IsChecked = s.TriggerButton == MouseSideButton.Forward;
             SmartInterceptCheck.IsChecked = s.SmartIntercept;
+
+            DragOcrCheck.IsChecked = s.EnableDragOcr;
+            OcrLanguageCombo.SelectedValue = string.IsNullOrWhiteSpace(s.OcrLanguageTag) ? "auto" : s.OcrLanguageTag;
+            if (OcrLanguageCombo.SelectedValue is null)
+                OcrLanguageCombo.SelectedValue = "auto";
+            OcrLanguageCombo.IsEnabled = s.EnableDragOcr;
+
+            EnableHotkeyCheck.IsChecked = s.EnableHotkey;
+            _draftHotkeyModifiers = HotkeyBinding.IsValid(s.HotkeyModifiers, s.HotkeyKey)
+                ? s.HotkeyModifiers
+                : HotkeyBinding.DefaultModifiers;
+            _draftHotkeyKey = HotkeyBinding.IsValid(s.HotkeyModifiers, s.HotkeyKey)
+                ? s.HotkeyKey
+                : HotkeyBinding.DefaultKey;
+            StopHotkeyRecording();
+            UpdateHotkeyRecorderUi();
+            HotkeyRecorderButton.IsEnabled = s.EnableHotkey;
+
+            EnableAppExclusionsCheck.IsChecked = s.EnableAppExclusions;
+            ProtectTerminalsCheck.IsChecked = s.ProtectTerminals;
+            AutoPauseFullscreenCheck.IsChecked = s.AutoPauseInFullscreen;
+            _draftExcludedProcesses = s.ExcludedProcesses is null ? [] : [.. s.ExcludedProcesses];
+            UpdateExclusionsEnabledState();
+            RefreshExcludedProcessesList();
+            RefreshRunningAppsCombo();
+            UpdateManualProcessPlaceholder();
 
             MyLanguageCombo.SelectedValue = s.MyLanguage;
             SecondLanguageCombo.SelectedValue = s.SecondLanguage;
@@ -703,7 +769,16 @@ public partial class SettingsWindow : Window
             FontSize = Math.Round(FontSizeSlider.Value),
             ThemeMode = themeMode,
             UseOfflineDictionary = UseOfflineDictCheck.IsChecked == true,
-            AutoCheckUpdates = AutoCheckUpdatesCheck.IsChecked == true
+            AutoCheckUpdates = AutoCheckUpdatesCheck.IsChecked == true,
+            EnableAppExclusions = EnableAppExclusionsCheck.IsChecked == true,
+            ProtectTerminals = ProtectTerminalsCheck.IsChecked == true,
+            AutoPauseInFullscreen = AutoPauseFullscreenCheck.IsChecked == true,
+            ExcludedProcesses = [.. _draftExcludedProcesses],
+            EnableHotkey = EnableHotkeyCheck.IsChecked == true,
+            HotkeyModifiers = _draftHotkeyModifiers,
+            HotkeyKey = _draftHotkeyKey,
+            EnableDragOcr = DragOcrCheck.IsChecked == true,
+            OcrLanguageTag = OcrLanguageCombo.SelectedValue as string ?? "auto"
         };
     }
 
@@ -794,7 +869,7 @@ public partial class SettingsWindow : Window
     {
         Dispatcher.BeginInvoke(() =>
         {
-            SelectPage(4);
+            SelectPage(5);
             if (!_isDownloadingUpdate && (forceRecheck || _latestUpdateResult is null || !_latestUpdateResult.IsUpdateAvailable))
             {
                 _ = CheckUpdatesCoreAsync();
@@ -957,6 +1032,7 @@ public partial class SettingsWindow : Window
 
     private void CancelButton_Click(object sender, RoutedEventArgs e)
     {
+        StopHotkeyRecording();
         Hide();
     }
 
@@ -972,6 +1048,7 @@ public partial class SettingsWindow : Window
 
     private void SaveSettingsAndMaybePromptDictionary(bool closeAfter)
     {
+        StopHotkeyRecording();
         LanguageCode prevMy = _settingsService.Current.MyLanguage;
         LanguageCode prevSecond = _settingsService.Current.SecondLanguage;
 
@@ -1020,6 +1097,7 @@ public partial class SettingsWindow : Window
 
     private void SettingsWindow_Closing(object? sender, System.ComponentModel.CancelEventArgs e)
     {
+        StopHotkeyRecording();
         if (!AllowCloseToExit)
         {
             e.Cancel = true;
@@ -1030,5 +1108,207 @@ public partial class SettingsWindow : Window
         _dictDownloadCts?.Cancel();
         _dictDownloadCts?.Dispose();
         _dictDownloadCts = null;
+    }
+
+    private void DragOcrCheck_Changed(object sender, RoutedEventArgs e)
+    {
+        if (OcrLanguageCombo is null)
+            return;
+        OcrLanguageCombo.IsEnabled = DragOcrCheck.IsChecked == true;
+    }
+
+    private void EnableHotkeyCheck_Changed(object sender, RoutedEventArgs e)
+    {
+        if (HotkeyRecorderButton is null)
+            return;
+        bool enabled = EnableHotkeyCheck.IsChecked == true;
+        HotkeyRecorderButton.IsEnabled = enabled;
+        if (!enabled)
+            StopHotkeyRecording();
+    }
+
+    private void HotkeyRecorderButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_isRecordingHotkey)
+        {
+            StopHotkeyRecording();
+            return;
+        }
+
+        _isRecordingHotkey = true;
+        _setHotkeyRecording(true);
+        HotkeyRecorderButton.Content = LocalizationService.Get("Str_HotkeyPressPrompt");
+        HotkeyRecorderButton.Focus();
+        HotkeyHintText.SetResourceReference(TextBlock.ForegroundProperty, "SecondaryTextBrush");
+        HotkeyHintText.Text = LocalizationService.Get("Str_HotkeyHint");
+    }
+
+    private void HotkeyRecorderButton_PreviewKeyDown(object sender, KeyEventArgs e)
+    {
+        if (!_isRecordingHotkey)
+            return;
+
+        e.Handled = true;
+        Key key = e.Key == Key.System ? e.SystemKey : e.Key;
+        uint vk = (uint)KeyInterop.VirtualKeyFromKey(key);
+
+        if (vk == HotkeyBinding.VkEscape)
+        {
+            StopHotkeyRecording();
+            return;
+        }
+
+        if (HotkeyBinding.IsModifierVk(vk))
+            return;
+
+        uint mods = 0;
+        if ((Keyboard.Modifiers & ModifierKeys.Control) != 0) mods |= HotkeyBinding.ModControl;
+        if ((Keyboard.Modifiers & ModifierKeys.Alt) != 0) mods |= HotkeyBinding.ModAlt;
+        if ((Keyboard.Modifiers & ModifierKeys.Shift) != 0) mods |= HotkeyBinding.ModShift;
+        if ((Keyboard.Modifiers & ModifierKeys.Windows) != 0) mods |= HotkeyBinding.ModWin;
+
+        if (!HotkeyBinding.IsValid(mods, vk))
+        {
+            HotkeyHintText.SetResourceReference(TextBlock.ForegroundProperty, "ErrorBrush");
+            HotkeyHintText.Text = LocalizationService.Get("Str_HotkeyInvalidHint");
+            return;
+        }
+
+        _draftHotkeyModifiers = mods;
+        _draftHotkeyKey = vk;
+        StopHotkeyRecording();
+    }
+
+    private void HotkeyRecorderButton_LostKeyboardFocus(object sender, KeyboardFocusChangedEventArgs e)
+    {
+        if (_isRecordingHotkey)
+            StopHotkeyRecording();
+    }
+
+    private void StopHotkeyRecording()
+    {
+        if (_isRecordingHotkey)
+        {
+            _isRecordingHotkey = false;
+            _setHotkeyRecording(false);
+        }
+        UpdateHotkeyRecorderUi();
+    }
+
+    private void UpdateHotkeyRecorderUi()
+    {
+        if (HotkeyRecorderButton is null || HotkeyHintText is null)
+            return;
+
+        HotkeyRecorderButton.Content = HotkeyBinding.FormatDisplay(_draftHotkeyModifiers, _draftHotkeyKey);
+        HotkeyHintText.SetResourceReference(TextBlock.ForegroundProperty, "SecondaryTextBrush");
+        HotkeyHintText.Text = LocalizationService.Get("Str_HotkeyHint");
+    }
+
+    private void EnableAppExclusionsCheck_Changed(object sender, RoutedEventArgs e)
+    {
+        UpdateExclusionsEnabledState();
+    }
+
+    private void UpdateExclusionsEnabledState()
+    {
+        if (ProtectTerminalsCheck is null || AutoPauseFullscreenCheck is null)
+            return;
+
+        bool enabled = EnableAppExclusionsCheck.IsChecked == true;
+        ProtectTerminalsCheck.IsEnabled = enabled;
+        AutoPauseFullscreenCheck.IsEnabled = enabled;
+    }
+
+    private void RefreshExcludedProcessesList()
+    {
+        if (ExcludedProcessesListControl is null || ExclusionsEmptyStatePanel is null)
+            return;
+
+        _draftExcludedProcesses.Sort(StringComparer.OrdinalIgnoreCase);
+        var items = _draftExcludedProcesses
+            .Select((name, idx) => new ExcludedProcessListItem(name, ShowTopDivider: idx > 0))
+            .ToList();
+
+        ExcludedProcessesListControl.ItemsSource = items;
+        ExclusionsEmptyStatePanel.Visibility = items.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private void RefreshRunningAppsCombo()
+    {
+        if (RunningAppsCombo is null)
+            return;
+
+        var running = ForegroundAppGuard.GetRunningWindowedProcessNames();
+        RunningAppsCombo.ItemsSource = running;
+        if (running.Count > 0)
+            RunningAppsCombo.SelectedIndex = 0;
+    }
+
+    private void RefreshRunningAppsButton_Click(object sender, RoutedEventArgs e)
+    {
+        RefreshRunningAppsCombo();
+    }
+
+    private void AddRunningAppButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (RunningAppsCombo.SelectedItem is string name)
+            AddExcludedProcess(name);
+    }
+
+    private void AddManualProcessButton_Click(object sender, RoutedEventArgs e)
+    {
+        AddExcludedProcess(ManualProcessTextBox.Text);
+        ManualProcessTextBox.Clear();
+    }
+
+    private void ManualProcessTextBox_KeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Enter)
+        {
+            e.Handled = true;
+            AddExcludedProcess(ManualProcessTextBox.Text);
+            ManualProcessTextBox.Clear();
+        }
+    }
+
+    private void ManualProcessTextBox_TextChanged(object sender, TextChangedEventArgs e)
+    {
+        UpdateManualProcessPlaceholder();
+    }
+
+    private void UpdateManualProcessPlaceholder()
+    {
+        if (ManualProcessPlaceholder is null || ManualProcessTextBox is null)
+            return;
+
+        ManualProcessPlaceholder.Visibility = string.IsNullOrEmpty(ManualProcessTextBox.Text)
+            ? Visibility.Visible
+            : Visibility.Collapsed;
+    }
+
+    private void AddExcludedProcess(string? rawName)
+    {
+        string norm = ForegroundAppGuard.NormalizeProcessName(rawName);
+        if (string.IsNullOrEmpty(norm) ||
+            string.Equals(norm, "sidebuttontranslate", StringComparison.OrdinalIgnoreCase))
+        {
+            return;
+        }
+
+        if (!_draftExcludedProcesses.Any(p => string.Equals(p, norm, StringComparison.OrdinalIgnoreCase)))
+        {
+            _draftExcludedProcesses.Add(norm);
+            RefreshExcludedProcessesList();
+        }
+    }
+
+    private void RemoveExcludedProcessButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button btn || btn.Tag is not string name)
+            return;
+
+        _draftExcludedProcesses.RemoveAll(p => string.Equals(p, name, StringComparison.OrdinalIgnoreCase));
+        RefreshExcludedProcessesList();
     }
 }

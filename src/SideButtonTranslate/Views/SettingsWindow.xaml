@@ -654,6 +654,12 @@
                              Tag="{StaticResource DictionaryIcon}"
                              Content="{DynamicResource Str_SectionDictionary}"
                              Checked="NavRadio_Checked"/>
+                <RadioButton x:Name="NavExclusionsRadio"
+                             GroupName="SettingsNav"
+                             Style="{StaticResource SidebarNavItem}"
+                             Tag="{StaticResource ShieldIcon}"
+                             Content="{DynamicResource Str_SectionExclusions}"
+                             Checked="NavRadio_Checked"/>
                 <RadioButton x:Name="NavAppearanceRadio"
                              GroupName="SettingsNav"
                              Style="{StaticResource SidebarNavItem}"
@@ -747,6 +753,68 @@
                                     <CheckBox x:Name="SmartInterceptCheck"
                                               Grid.Column="1"
                                               Style="{StaticResource MacToggleSwitch}"/>
+                                </Grid>
+
+                                <Border Style="{StaticResource RowDivider}"/>
+
+                                <Grid MinHeight="44" Margin="14,7">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,12,0">
+                                        <TextBlock Style="{StaticResource RowLabel}" Text="{DynamicResource Str_DragOcr}"/>
+                                        <TextBlock Style="{StaticResource RowHint}" Text="{DynamicResource Str_DragOcrHint}" Margin="0,2,0,0"/>
+                                    </StackPanel>
+                                    <CheckBox x:Name="DragOcrCheck"
+                                              Grid.Column="1"
+                                              Style="{StaticResource MacToggleSwitch}"
+                                              Checked="DragOcrCheck_Changed"
+                                              Unchecked="DragOcrCheck_Changed"/>
+                                </Grid>
+
+                                <Border Style="{StaticResource RowDivider}"/>
+
+                                <Grid MinHeight="40" Margin="14,6">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Grid.Column="0" Style="{StaticResource RowLabel}" Text="{DynamicResource Str_OcrLanguage}"/>
+                                    <ComboBox x:Name="OcrLanguageCombo"
+                                              Grid.Column="1"
+                                              Width="190"
+                                              Style="{StaticResource ThemedComboBox}"
+                                              DisplayMemberPath="DisplayName"
+                                              SelectedValuePath="Tag"/>
+                                </Grid>
+
+                                <Border Style="{StaticResource RowDivider}"/>
+
+                                <Grid MinHeight="44" Margin="14,7">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,12,0">
+                                        <TextBlock Style="{StaticResource RowLabel}" Text="{DynamicResource Str_EnableHotkey}"/>
+                                        <TextBlock x:Name="HotkeyHintText" Style="{StaticResource RowHint}" Text="{DynamicResource Str_HotkeyHint}" Margin="0,2,0,0"/>
+                                    </StackPanel>
+                                    <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                                        <Button x:Name="HotkeyRecorderButton"
+                                                Style="{StaticResource SecondaryButton}"
+                                                MinWidth="112"
+                                                Height="26"
+                                                Padding="10,2"
+                                                Margin="0,0,10,0"
+                                                Click="HotkeyRecorderButton_Click"
+                                                PreviewKeyDown="HotkeyRecorderButton_PreviewKeyDown"
+                                                LostKeyboardFocus="HotkeyRecorderButton_LostKeyboardFocus"/>
+                                        <CheckBox x:Name="EnableHotkeyCheck"
+                                                  Style="{StaticResource MacToggleSwitch}"
+                                                  Checked="EnableHotkeyCheck_Changed"
+                                                  Unchecked="EnableHotkeyCheck_Changed"/>
+                                    </StackPanel>
                                 </Grid>
                             </StackPanel>
                         </Border>
@@ -1161,7 +1229,183 @@
                         </Border>
                     </StackPanel>
 
-                    <!-- Page 3: Appearance -->
+                    <!-- Page 3: Exclusions & Protection -->
+                    <StackPanel x:Name="PageExclusions" Visibility="Collapsed">
+                        <Border Style="{StaticResource SectionCard}">
+                            <StackPanel>
+                                <Grid MinHeight="40" Margin="14,6">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Grid.Column="0" Style="{StaticResource RowLabel}" Text="{DynamicResource Str_EnableExclusions}"/>
+                                    <CheckBox x:Name="EnableAppExclusionsCheck"
+                                              Grid.Column="1"
+                                              Style="{StaticResource MacToggleSwitch}"
+                                              Checked="EnableAppExclusionsCheck_Changed"
+                                              Unchecked="EnableAppExclusionsCheck_Changed"/>
+                                </Grid>
+
+                                <Border Style="{StaticResource RowDivider}"/>
+
+                                <Grid MinHeight="46" Margin="14,7">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,12,0">
+                                        <TextBlock Style="{StaticResource RowLabel}" Text="{DynamicResource Str_ProtectTerminals}"/>
+                                        <TextBlock Style="{StaticResource RowHint}" Text="{DynamicResource Str_ProtectTerminalsHint}" Margin="0,2,0,0"/>
+                                    </StackPanel>
+                                    <CheckBox x:Name="ProtectTerminalsCheck"
+                                              Grid.Column="1"
+                                              Style="{StaticResource MacToggleSwitch}"/>
+                                </Grid>
+
+                                <Border Style="{StaticResource RowDivider}"/>
+
+                                <Grid MinHeight="46" Margin="14,7">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,12,0">
+                                        <TextBlock Style="{StaticResource RowLabel}" Text="{DynamicResource Str_AutoPauseFullscreen}"/>
+                                        <TextBlock Style="{StaticResource RowHint}" Text="{DynamicResource Str_AutoPauseFullscreenHint}" Margin="0,2,0,0"/>
+                                    </StackPanel>
+                                    <CheckBox x:Name="AutoPauseFullscreenCheck"
+                                              Grid.Column="1"
+                                              Style="{StaticResource MacToggleSwitch}"/>
+                                </Grid>
+                            </StackPanel>
+                        </Border>
+
+                        <TextBlock Style="{StaticResource SectionGroupLabel}" Text="{DynamicResource Str_BlacklistHeader}"/>
+
+                        <Border Style="{StaticResource SectionCard}" Margin="0,0,0,10">
+                            <StackPanel Margin="14,10">
+                                <Grid Margin="0,0,0,8">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <ComboBox x:Name="RunningAppsCombo"
+                                              Grid.Column="0"
+                                              Style="{StaticResource ThemedComboBox}"/>
+                                    <Button x:Name="RefreshRunningAppsButton"
+                                            Grid.Column="1"
+                                            Style="{StaticResource IconButton}"
+                                            Margin="6,0,0,0"
+                                            ToolTip="{DynamicResource Str_BlacklistRefreshTip}"
+                                            Click="RefreshRunningAppsButton_Click">
+                                        <Path Width="13" Height="13"
+                                              Stretch="Uniform"
+                                              Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
+                                              Data="{StaticResource RefreshIcon}"/>
+                                    </Button>
+                                    <Button x:Name="AddRunningAppButton"
+                                            Grid.Column="2"
+                                            Style="{StaticResource SecondaryButton}"
+                                            Height="28"
+                                            Margin="6,0,0,0"
+                                            Padding="10,4"
+                                            Content="{DynamicResource Str_BlacklistAdd}"
+                                            Click="AddRunningAppButton_Click"/>
+                                </Grid>
+
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <Grid Grid.Column="0">
+                                        <TextBox x:Name="ManualProcessTextBox"
+                                                 Style="{StaticResource ThemedTextBox}"
+                                                 KeyDown="ManualProcessTextBox_KeyDown"
+                                                 TextChanged="ManualProcessTextBox_TextChanged"/>
+                                        <TextBlock x:Name="ManualProcessPlaceholder"
+                                                   Text="{DynamicResource Str_BlacklistManualPlaceholder}"
+                                                   FontSize="12"
+                                                   Foreground="{DynamicResource SecondaryTextBrush}"
+                                                   IsHitTestVisible="False"
+                                                   VerticalAlignment="Center"
+                                                   Margin="10,0,10,0"/>
+                                    </Grid>
+                                    <Button x:Name="AddManualProcessButton"
+                                            Grid.Column="1"
+                                            Style="{StaticResource SecondaryButton}"
+                                            Height="28"
+                                            Margin="6,0,0,0"
+                                            Padding="10,4"
+                                            Content="{DynamicResource Str_BlacklistAdd}"
+                                            Click="AddManualProcessButton_Click"/>
+                                </Grid>
+                            </StackPanel>
+                        </Border>
+
+                        <Border Style="{StaticResource SectionCard}">
+                            <Grid>
+                                <ItemsControl x:Name="ExcludedProcessesListControl">
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate>
+                                            <StackPanel>
+                                                <Border Style="{StaticResource RowDivider}"
+                                                        Visibility="{Binding ShowTopDivider, Converter={StaticResource BoolToVis}}"/>
+                                                <Grid MinHeight="38" Margin="14,4">
+                                                    <Grid.ColumnDefinitions>
+                                                        <ColumnDefinition Width="Auto"/>
+                                                        <ColumnDefinition Width="*"/>
+                                                        <ColumnDefinition Width="Auto"/>
+                                                    </Grid.ColumnDefinitions>
+                                                    <Path Grid.Column="0"
+                                                          Width="13" Height="13"
+                                                          Stretch="Uniform"
+                                                          VerticalAlignment="Center"
+                                                          Margin="0,0,10,0"
+                                                          Fill="{DynamicResource SecondaryTextBrush}"
+                                                          Data="{StaticResource ShieldIcon}"/>
+                                                    <TextBlock Grid.Column="1"
+                                                               Text="{Binding Name}"
+                                                               FontSize="12.5"
+                                                               VerticalAlignment="Center"
+                                                               Foreground="{DynamicResource PrimaryTextBrush}"
+                                                               TextTrimming="CharacterEllipsis"/>
+                                                    <Button Grid.Column="2"
+                                                            Style="{StaticResource DangerIconButton}"
+                                                            ToolTip="{DynamicResource Str_BlacklistRemoveTip}"
+                                                            Tag="{Binding Name}"
+                                                            Click="RemoveExcludedProcessButton_Click">
+                                                        <Path Width="13" Height="13"
+                                                              Stretch="Uniform"
+                                                              Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
+                                                              Data="{StaticResource TrashIcon}"/>
+                                                    </Button>
+                                                </Grid>
+                                            </StackPanel>
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+
+                                <StackPanel x:Name="ExclusionsEmptyStatePanel"
+                                            Margin="18,18"
+                                            HorizontalAlignment="Center"
+                                            Visibility="Collapsed">
+                                    <TextBlock Text="{DynamicResource Str_BlacklistEmpty}"
+                                               FontSize="12.5"
+                                               Foreground="{DynamicResource PrimaryTextBrush}"
+                                               HorizontalAlignment="Center"/>
+                                    <TextBlock Text="{DynamicResource Str_BlacklistEmptyHint}"
+                                               Style="{StaticResource HintText}"
+                                               HorizontalAlignment="Center"
+                                               TextAlignment="Center"
+                                               Margin="0,4,0,0"/>
+                                </StackPanel>
+                            </Grid>
+                        </Border>
+                    </StackPanel>
+
+                    <!-- Page 4: Appearance -->
                     <StackPanel x:Name="PageAppearance" Visibility="Collapsed">
                         <Border Style="{StaticResource SectionCard}">
                             <Grid MinHeight="42" Margin="14,6">
@@ -1233,7 +1477,7 @@
                         </Border>
                     </StackPanel>
 
-                    <!-- Page 4: Updates -->
+                    <!-- Page 5: Updates -->
                     <StackPanel x:Name="PageUpdates" Visibility="Collapsed">
                         <Border Style="{StaticResource SectionCard}">
                             <StackPanel>

@@ -22,12 +22,14 @@ public partial class App : Application
     private SettingsService? _settingsService;
     private DictionaryService? _dictionaryService;
     private LlmTranslationService? _llmService;
+    private WindowsOcrService? _ocrService;
     private UpdateService? _updateService;
     private SelectionCaptureService? _captureService;
     private TranslationCoordinator? _coordinator;
     private GlobalMouseHook? _mouseHook;
 
     private FloatingPopupWindow? _popupWindow;
+    private OcrSelectionOverlayWindow? _ocrOverlay;
     private SettingsWindow? _settingsWindow;
     private WinForms.NotifyIcon? _trayIcon;
     private WinForms.ToolStripMenuItem? _openSettingsMenuItem;
@@ -60,6 +62,7 @@ public partial class App : Application
 
         _dictionaryService = new DictionaryService(_settingsService.DataDirectory);
         _llmService = new LlmTranslationService();
+        _ocrService = new WindowsOcrService();
         _updateService = new UpdateService(_settingsService.DataDirectory);
         _captureService = new SelectionCaptureService(Dispatcher);
         var languageDetector = new LanguageDetector();
@@ -70,11 +73,13 @@ public partial class App : Application
             languageDetector,
             _dictionaryService,
             _llmService,
+            _ocrService,
             Dispatcher);
 
-        // Pre-warm popup window so first trigger renders instantly (<10ms)
+        // Pre-warm popup & OCR overlay windows so first trigger renders instantly (<10ms)
         _popupWindow = new FloatingPopupWindow();
         _popupWindow.ApplyFontSize(_settingsService.Current.FontSize);
+        _ocrOverlay = new OcrSelectionOverlayWindow();
 
         _coordinator.PopupOpenRequested += (selection, _) =>
         {
@@ -90,15 +95,52 @@ public partial class App : Application
         _mouseHook = new GlobalMouseHook
         {
             TriggerButton = _settingsService.Current.TriggerButton,
+            EnableDragOcr = _settingsService.Current.EnableDragOcr,
+            EnableHotkey = _settingsService.Current.EnableHotkey,
+            HotkeyModifiers = _settingsService.Current.HotkeyModifiers,
+            HotkeyKey = _settingsService.Current.HotkeyKey,
+            ShouldBypassForeground = () => ForegroundAppGuard.ShouldBypassCurrentForeground(_settingsService.Current),
             IsEnabled = true,
             IsPopupVisible = false
         };
         _popupWindow.IsVisibleChanged += (_, _) => _mouseHook.IsPopupVisible = _popupWindow.IsVisible;
 
-        // Run selection capture & HTTP streaming completely off the WPF UI thread
+        // Run selection capture, OCR & HTTP streaming completely off the WPF UI thread
         _mouseHook.SideButtonClicked += (x, y) =>
         {
             _ = Task.Run(() => _coordinator.HandleSideButtonTriggerAsync(x, y));
+        };
+        _mouseHook.SideButtonDragStarted += (sx, sy, cx, cy) =>
+        {
+            Dispatcher.BeginInvoke(() =>
+            {
+                _coordinator.CancelCurrent();
+                _popupWindow.HidePopup();
+                _ocrOverlay?.BeginSelection(sx, sy, cx, cy);
+            });
+        };
+        _mouseHook.SideButtonDragMoved += (cx, cy) =>
+        {
+            Dispatcher.BeginInvoke(() => _ocrOverlay?.UpdateSelection(cx, cy));
+        };
+        _mouseHook.SideButtonDragCancelled += () =>
+        {
+            Dispatcher.BeginInvoke(() => _ocrOverlay?.CancelSelection());
+        };
+        _mouseHook.SideButtonDragCompleted += (_, _, ex, ey) =>
+        {
+            Dispatcher.BeginInvoke(() =>
+            {
+                Rect physRect = _ocrOverlay?.EndSelectionAndGetPhysicalRect(ex, ey) ?? Rect.Empty;
+                if (!physRect.IsEmpty)
+                {
+                    _ = Task.Run(() => _coordinator.HandleOcrRegionAsync(physRect));
+                }
+            });
+        };
+        _mouseHook.HotkeyTriggered += () =>
+        {
+            _ = Task.Run(() => _coordinator.HandleHotkeyTriggerAsync());
         };
         _mouseHook.AnyMouseButtonDown += (x, y) =>
         {
@@ -173,7 +215,13 @@ public partial class App : Application
 
         _popupWindow?.ApplyFontSize(updated.FontSize);
         if (_mouseHook is not null)
+        {
             _mouseHook.TriggerButton = updated.TriggerButton;
+            _mouseHook.EnableDragOcr = updated.EnableDragOcr;
+            _mouseHook.EnableHotkey = updated.EnableHotkey;
+            _mouseHook.HotkeyModifiers = updated.HotkeyModifiers;
+            _mouseHook.HotkeyKey = updated.HotkeyKey;
+        }
     }
 
     private void ApplyTheme(AppThemeMode mode)
@@ -262,7 +310,7 @@ public partial class App : Application
 
     private void ShowSettingsWindow()
     {
-        if (_settingsService is null || _dictionaryService is null || _llmService is null || _updateService is null)
+        if (_settingsService is null || _dictionaryService is null || _llmService is null || _ocrService is null || _updateService is null)
             return;
 
         if (_settingsWindow is null)
@@ -271,7 +319,13 @@ public partial class App : Application
                 _settingsService,
                 _dictionaryService,
                 _llmService,
+                _ocrService,
                 _updateService,
+                recording =>
+                {
+                    if (_mouseHook is not null)
+                        _mouseHook.IsSuspendedForRecording = recording;
+                },
                 () => Dispatcher.Invoke(Shutdown),
                 _isCurrentThemeDark);
             if (_availableUpdate is not null)
@@ -416,6 +470,7 @@ public partial class App : Application
             _settingsWindow.Close();
         }
 
+        _ocrOverlay?.Close();
         _popupWindow?.Close();
         _mouseHook?.Dispose();
         _coordinator?.Dispose();

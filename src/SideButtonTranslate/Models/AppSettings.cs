@@ -58,6 +58,18 @@ public sealed class AppSettings
     public bool UseOfflineDictionary { get; set; } = true;
     public bool AutoCheckUpdates { get; set; } = true;
 
+    public bool EnableAppExclusions { get; set; } = true;
+    public bool ProtectTerminals { get; set; } = true;
+    public bool AutoPauseInFullscreen { get; set; } = true;
+    public List<string> ExcludedProcesses { get; set; } = [];
+
+    public bool EnableHotkey { get; set; } = false;
+    public uint HotkeyModifiers { get; set; } = HotkeyBinding.DefaultModifiers;
+    public uint HotkeyKey { get; set; } = HotkeyBinding.DefaultKey;
+
+    public bool EnableDragOcr { get; set; } = true;
+    public string OcrLanguageTag { get; set; } = "auto";
+
     public AppSettings Clone() => new()
     {
         LaunchAtStartup = LaunchAtStartup,
@@ -73,6 +85,15 @@ public sealed class AppSettings
         FontSize = Math.Clamp(FontSize, 11.0, 18.0),
         ThemeMode = ThemeMode,
         UseOfflineDictionary = UseOfflineDictionary,
-        AutoCheckUpdates = AutoCheckUpdates
+        AutoCheckUpdates = AutoCheckUpdates,
+        EnableAppExclusions = EnableAppExclusions,
+        ProtectTerminals = ProtectTerminals,
+        AutoPauseInFullscreen = AutoPauseInFullscreen,
+        ExcludedProcesses = ExcludedProcesses is null ? [] : [.. ExcludedProcesses],
+        EnableHotkey = EnableHotkey,
+        HotkeyModifiers = HotkeyModifiers,
+        HotkeyKey = HotkeyKey,
+        EnableDragOcr = EnableDragOcr,
+        OcrLanguageTag = string.IsNullOrWhiteSpace(OcrLanguageTag) ? "auto" : OcrLanguageTag
     };
 }

@@ -16,7 +16,11 @@ internal sealed class SelectionCaptureService
         _uiDispatcher = uiDispatcher;
     }
 
-    public async Task<CapturedSelection> CaptureAsync(int triggerPhysX, int triggerPhysY, CancellationToken ct)
+    public async Task<CapturedSelection> CaptureAsync(
+        int triggerPhysX,
+        int triggerPhysY,
+        CancellationToken ct,
+        bool releaseModifiersForClipboard = false)
     {
         var cursorPoint = new Point(triggerPhysX, triggerPhysY);
 
@@ -29,7 +33,7 @@ internal sealed class SelectionCaptureService
 
         // Tier 2: Non-destructive Ctrl+C fallback with sequence-number polling
         Rect? caretRect = TryGetForegroundCaretRect();
-        string? clipText = await TryCaptureViaClipboardAsync(ct).ConfigureAwait(false);
+        string? clipText = await TryCaptureViaClipboardAsync(releaseModifiersForClipboard, ct).ConfigureAwait(false);
 
         if (!string.IsNullOrWhiteSpace(clipText))
         {
@@ -103,9 +107,15 @@ internal sealed class SelectionCaptureService
         return (false, string.Empty, null);
     }
 
-    private async Task<string?> TryCaptureViaClipboardAsync(CancellationToken ct)
+    private async Task<string?> TryCaptureViaClipboardAsync(bool releaseModifiers, CancellationToken ct)
     {
         ClipboardSnapshot? snapshot = await _uiDispatcher.InvokeAsync(CaptureClipboardSnapshot).Task.ConfigureAwait(false);
+
+        if (releaseModifiers)
+        {
+            await WaitAndReleaseBlockingModifiersAsync(ct).ConfigureAwait(false);
+        }
+
         uint seqBefore = Win32Methods.GetClipboardSequenceNumber();
 
         SendCtrlC();
@@ -149,6 +159,45 @@ internal sealed class SelectionCaptureService
         {
             // Ignore clipboard contention on restore.
         }
+    }
+
+    private static async Task WaitAndReleaseBlockingModifiersAsync(CancellationToken ct)
+    {
+        for (int elapsed = 0; elapsed < 140; elapsed += 10)
+        {
+            if (!IsBlockingModifierDown())
+                return;
+            await Task.Delay(10, ct).ConfigureAwait(false);
+        }
+
+        if (!IsBlockingModifierDown())
+            return;
+
+        var inputs = new List<Win32Methods.INPUT>(6);
+        TryAddModifierKeyUp(inputs, Win32Methods.VK_LMENU);
+        TryAddModifierKeyUp(inputs, Win32Methods.VK_RMENU);
+        TryAddModifierKeyUp(inputs, Win32Methods.VK_LSHIFT);
+        TryAddModifierKeyUp(inputs, Win32Methods.VK_RSHIFT);
+        TryAddModifierKeyUp(inputs, Win32Methods.VK_LWIN);
+        TryAddModifierKeyUp(inputs, Win32Methods.VK_RWIN);
+
+        if (inputs.Count > 0)
+        {
+            var arr = inputs.ToArray();
+            Win32Methods.SendInput((uint)arr.Length, arr, Marshal.SizeOf<Win32Methods.INPUT>());
+        }
+    }
+
+    private static bool IsBlockingModifierDown() =>
+        (Win32Methods.GetAsyncKeyState(Win32Methods.VK_MENU) & 0x8000) != 0 ||
+        (Win32Methods.GetAsyncKeyState(Win32Methods.VK_SHIFT) & 0x8000) != 0 ||
+        (Win32Methods.GetAsyncKeyState(Win32Methods.VK_LWIN) & 0x8000) != 0 ||
+        (Win32Methods.GetAsyncKeyState(Win32Methods.VK_RWIN) & 0x8000) != 0;
+
+    private static void TryAddModifierKeyUp(List<Win32Methods.INPUT> inputs, ushort vk)
+    {
+        if ((Win32Methods.GetAsyncKeyState(vk) & 0x8000) != 0)
+            inputs.Add(MakeKeyInput(vk, true));
     }
 
     private static void SendCtrlC()

@@ -4,19 +4,135 @@ using SideButtonTranslate.Models;
 
 namespace SideButtonTranslate.Native;
 
+internal enum GestureMoveKind
+{
+    None,
+    DragStarted,
+    DragMoved
+}
+
+internal readonly record struct GestureMoveResult(
+    GestureMoveKind Kind,
+    int StartX,
+    int StartY,
+    int CurrentX,
+    int CurrentY);
+
+internal enum GestureUpKind
+{
+    None,
+    Clicked,
+    DragCompleted,
+    Cancelled
+}
+
+internal readonly record struct GestureUpResult(
+    GestureUpKind Kind,
+    int StartX,
+    int StartY,
+    int EndX,
+    int EndY);
+
+internal sealed class SideButtonGestureTracker
+{
+    public const int DragThresholdPx = 12;
+    private const int DragThresholdSquared = DragThresholdPx * DragThresholdPx;
+
+    private volatile bool _isDown;
+    private volatile bool _isDragging;
+    private bool _isCancelled;
+    private int _downX;
+    private int _downY;
+
+    public bool IsDown => _isDown;
+    public bool IsDragging => _isDragging;
+
+    public void OnDown(int x, int y)
+    {
+        _downX = x;
+        _downY = y;
+        _isDragging = false;
+        _isCancelled = false;
+        _isDown = true;
+    }
+
+    public GestureMoveResult OnMove(int x, int y, bool dragOcrEnabled)
+    {
+        if (!_isDown || _isCancelled || !dragOcrEnabled)
+            return default;
+
+        if (_isDragging)
+            return new GestureMoveResult(GestureMoveKind.DragMoved, _downX, _downY, x, y);
+
+        int dx = x - _downX;
+        int dy = y - _downY;
+        if ((long)dx * dx + (long)dy * dy >= DragThresholdSquared)
+        {
+            _isDragging = true;
+            return new GestureMoveResult(GestureMoveKind.DragStarted, _downX, _downY, x, y);
+        }
+
+        return default;
+    }
+
+    public bool OnCancel()
+    {
+        if (!_isDragging)
+            return false;
+
+        _isDragging = false;
+        _isCancelled = true;
+        return true;
+    }
+
+    public GestureUpResult OnUp(int x, int y)
+    {
+        if (!_isDown)
+            return default;
+
+        int sx = _downX;
+        int sy = _downY;
+        bool wasDragging = _isDragging;
+        bool wasCancelled = _isCancelled;
+
+        _isDown = false;
+        _isDragging = false;
+        _isCancelled = false;
+
+        if (wasCancelled)
+            return new GestureUpResult(GestureUpKind.Cancelled, sx, sy, x, y);
+
+        if (wasDragging)
+            return new GestureUpResult(GestureUpKind.DragCompleted, sx, sy, x, y);
+
+        return new GestureUpResult(GestureUpKind.Clicked, sx, sy, x, y);
+    }
+}
+
 internal sealed class GlobalMouseHook : IDisposable
 {
     private readonly Win32Methods.HookProc _mouseProc;
     private readonly Win32Methods.HookProc _keyboardProc;
+    private readonly SideButtonGestureTracker _gesture = new();
     private IntPtr _mouseHookId = IntPtr.Zero;
     private IntPtr _keyboardHookId = IntPtr.Zero;
     private Thread? _hookThread;
     private uint _hookThreadId;
     private readonly ManualResetEventSlim _readyEvent = new(false);
-    private bool _suppressNextUp;
+
     private volatile bool _isEnabled = true;
     private volatile bool _isPopupVisible;
+    private volatile bool _enableDragOcr = true;
+    private volatile bool _enableHotkey;
+    private volatile bool _isSuspendedForRecording;
     private volatile int _triggerButton = (int)MouseSideButton.Back;
+    private uint _hotkeyModifiers;
+    private uint _hotkeyKey;
+    private bool _hotkeyHeld;
+
+    private int _latestDragX;
+    private int _latestDragY;
+    private int _dragMoveQueued;
     private bool _disposed;
 
     public MouseSideButton TriggerButton
@@ -37,9 +153,46 @@ internal sealed class GlobalMouseHook : IDisposable
         set => _isPopupVisible = value;
     }
 
+    public bool EnableDragOcr
+    {
+        get => _enableDragOcr;
+        set => _enableDragOcr = value;
+    }
+
+    public bool EnableHotkey
+    {
+        get => _enableHotkey;
+        set => _enableHotkey = value;
+    }
+
+    public uint HotkeyModifiers
+    {
+        get => Volatile.Read(ref _hotkeyModifiers);
+        set => Volatile.Write(ref _hotkeyModifiers, value);
+    }
+
+    public uint HotkeyKey
+    {
+        get => Volatile.Read(ref _hotkeyKey);
+        set => Volatile.Write(ref _hotkeyKey, value);
+    }
+
+    public bool IsSuspendedForRecording
+    {
+        get => _isSuspendedForRecording;
+        set => _isSuspendedForRecording = value;
+    }
+
+    public Func<bool>? ShouldBypassForeground { get; set; }
+
     public event Action<int, int>? SideButtonClicked;
+    public event Action<int, int, int, int>? SideButtonDragStarted;
+    public event Action<int, int>? SideButtonDragMoved;
+    public event Action<int, int, int, int>? SideButtonDragCompleted;
+    public event Action? SideButtonDragCancelled;
     public event Action<int, int>? AnyMouseButtonDown;
     public event Action? EscapePressed;
+    public event Action? HotkeyTriggered;
 
     public GlobalMouseHook()
     {
@@ -100,7 +253,49 @@ internal sealed class GlobalMouseHook : IDisposable
         {
             int msg = wParam.ToInt32();
 
-            // Fast-path: ignore WM_MOUSEMOVE / WM_MOUSEWHEEL / unrelated events with zero marshaling
+            // Zero-marshaling fast path for mouse movement when not holding the side button
+            if (msg == Win32Methods.WM_MOUSEMOVE)
+            {
+                if (_gesture.IsDown && _enableDragOcr)
+                {
+                    var moveInfo = Marshal.PtrToStructure<Win32Methods.MSLLHOOKSTRUCT>(lParam);
+                    if (moveInfo.dwExtraInfo != Win32Methods.InjectedEventTag)
+                    {
+                        var moveResult = _gesture.OnMove(moveInfo.pt.X, moveInfo.pt.Y, dragOcrEnabled: true);
+                        if (moveResult.Kind == GestureMoveKind.DragStarted)
+                        {
+                            Interlocked.Exchange(ref _dragMoveQueued, 0);
+                            ThreadPool.QueueUserWorkItem(_ =>
+                                SideButtonDragStarted?.Invoke(
+                                    moveResult.StartX,
+                                    moveResult.StartY,
+                                    moveResult.CurrentX,
+                                    moveResult.CurrentY));
+                        }
+                        else if (moveResult.Kind == GestureMoveKind.DragMoved)
+                        {
+                            Volatile.Write(ref _latestDragX, moveResult.CurrentX);
+                            Volatile.Write(ref _latestDragY, moveResult.CurrentY);
+                            if (Interlocked.Exchange(ref _dragMoveQueued, 1) == 0)
+                            {
+                                ThreadPool.QueueUserWorkItem(_ =>
+                                {
+                                    Interlocked.Exchange(ref _dragMoveQueued, 0);
+                                    if (_gesture.IsDragging)
+                                    {
+                                        SideButtonDragMoved?.Invoke(
+                                            Volatile.Read(ref _latestDragX),
+                                            Volatile.Read(ref _latestDragY));
+                                    }
+                                });
+                            }
+                        }
+                    }
+                }
+
+                return Win32Methods.CallNextHookEx(_mouseHookId, nCode, wParam, lParam);
+            }
+
             if (msg is Win32Methods.WM_XBUTTONDOWN
                 or Win32Methods.WM_XBUTTONUP
                 or Win32Methods.WM_LBUTTONDOWN
@@ -114,10 +309,23 @@ internal sealed class GlobalMouseHook : IDisposable
                     if (msg == Win32Methods.WM_XBUTTONDOWN)
                     {
                         int xButton = (int)((info.mouseData >> 16) & 0xFFFF);
-                        if (_isEnabled && xButton == _triggerButton)
+                        if (_isEnabled && !_isSuspendedForRecording && xButton == _triggerButton)
                         {
-                            _suppressNextUp = true;
-                            return (IntPtr)1;
+                            bool bypass = false;
+                            try
+                            {
+                                bypass = ShouldBypassForeground?.Invoke() ?? false;
+                            }
+                            catch
+                            {
+                                bypass = false;
+                            }
+
+                            if (!bypass)
+                            {
+                                _gesture.OnDown(info.pt.X, info.pt.Y);
+                                return (IntPtr)1;
+                            }
                         }
 
                         if (_isPopupVisible)
@@ -130,20 +338,52 @@ internal sealed class GlobalMouseHook : IDisposable
                     else if (msg == Win32Methods.WM_XBUTTONUP)
                     {
                         int xButton = (int)((info.mouseData >> 16) & 0xFFFF);
-                        if (_suppressNextUp && xButton == _triggerButton)
+                        if (_gesture.IsDown && xButton == _triggerButton)
                         {
-                            _suppressNextUp = false;
-                            int x = info.pt.X;
-                            int y = info.pt.Y;
-                            ThreadPool.QueueUserWorkItem(_ => SideButtonClicked?.Invoke(x, y));
+                            var upResult = _gesture.OnUp(info.pt.X, info.pt.Y);
+                            if (upResult.Kind == GestureUpKind.Clicked)
+                            {
+                                ThreadPool.QueueUserWorkItem(_ => SideButtonClicked?.Invoke(upResult.EndX, upResult.EndY));
+                            }
+                            else if (upResult.Kind == GestureUpKind.DragCompleted)
+                            {
+                                ThreadPool.QueueUserWorkItem(_ =>
+                                    SideButtonDragCompleted?.Invoke(
+                                        upResult.StartX,
+                                        upResult.StartY,
+                                        upResult.EndX,
+                                        upResult.EndY));
+                            }
                             return (IntPtr)1;
                         }
                     }
-                    else if (_isPopupVisible)
+                    else if (msg == Win32Methods.WM_RBUTTONDOWN)
                     {
-                        int x = info.pt.X;
-                        int y = info.pt.Y;
-                        ThreadPool.QueueUserWorkItem(_ => AnyMouseButtonDown?.Invoke(x, y));
+                        if (_gesture.IsDragging && _gesture.OnCancel())
+                        {
+                            ThreadPool.QueueUserWorkItem(_ => SideButtonDragCancelled?.Invoke());
+                            return (IntPtr)1;
+                        }
+
+                        if (_isPopupVisible)
+                        {
+                            int x = info.pt.X;
+                            int y = info.pt.Y;
+                            ThreadPool.QueueUserWorkItem(_ => AnyMouseButtonDown?.Invoke(x, y));
+                        }
+                    }
+                    else
+                    {
+                        if (_gesture.IsDragging && _gesture.OnCancel())
+                        {
+                            ThreadPool.QueueUserWorkItem(_ => SideButtonDragCancelled?.Invoke());
+                        }
+                        else if (_isPopupVisible)
+                        {
+                            int x = info.pt.X;
+                            int y = info.pt.Y;
+                            ThreadPool.QueueUserWorkItem(_ => AnyMouseButtonDown?.Invoke(x, y));
+                        }
                     }
                 }
             }
@@ -154,15 +394,71 @@ internal sealed class GlobalMouseHook : IDisposable
 
     private IntPtr KeyboardHookCallback(int nCode, IntPtr wParam, IntPtr lParam)
     {
-        if (nCode >= 0 && _isPopupVisible)
+        if (nCode >= 0)
         {
             int msg = wParam.ToInt32();
-            if (msg == Win32Methods.WM_KEYDOWN || msg == Win32Methods.WM_SYSKEYDOWN)
+            bool isKeyDown = msg == Win32Methods.WM_KEYDOWN || msg == Win32Methods.WM_SYSKEYDOWN;
+            bool isKeyUp = msg == Win32Methods.WM_KEYUP || msg == Win32Methods.WM_SYSKEYUP;
+
+            if (isKeyDown && (_isPopupVisible || _gesture.IsDragging || (_isEnabled && _enableHotkey && !_isSuspendedForRecording)))
             {
                 var info = Marshal.PtrToStructure<Win32Methods.KBDLLHOOKSTRUCT>(lParam);
-                if (info.vkCode == Win32Methods.VK_ESCAPE)
+                if (info.dwExtraInfo != Win32Methods.InjectedEventTag)
                 {
-                    ThreadPool.QueueUserWorkItem(_ => EscapePressed?.Invoke());
+                    if (info.vkCode == Win32Methods.VK_ESCAPE)
+                    {
+                        if (_gesture.IsDragging && _gesture.OnCancel())
+                        {
+                            ThreadPool.QueueUserWorkItem(_ => SideButtonDragCancelled?.Invoke());
+                            return (IntPtr)1;
+                        }
+
+                        if (_isPopupVisible)
+                        {
+                            ThreadPool.QueueUserWorkItem(_ => EscapePressed?.Invoke());
+                        }
+                    }
+                    else if (_isEnabled && _enableHotkey && !_isSuspendedForRecording && !_gesture.IsDown)
+                    {
+                        uint targetKey = Volatile.Read(ref _hotkeyKey);
+                        uint targetMods = Volatile.Read(ref _hotkeyModifiers);
+                        if (targetKey != 0 &&
+                            info.vkCode == targetKey &&
+                            Win32Methods.GetCurrentHotkeyModifiers() == targetMods)
+                        {
+                            if (!_hotkeyHeld)
+                            {
+                                bool bypass = false;
+                                try
+                                {
+                                    bypass = ShouldBypassForeground?.Invoke() ?? false;
+                                }
+                                catch
+                                {
+                                    bypass = false;
+                                }
+
+                                if (!bypass)
+                                {
+                                    _hotkeyHeld = true;
+                                    ThreadPool.QueueUserWorkItem(_ => HotkeyTriggered?.Invoke());
+                                    return (IntPtr)1;
+                                }
+                            }
+                            else
+                            {
+                                return (IntPtr)1;
+                            }
+                        }
+                    }
+                }
+            }
+            else if (isKeyUp && _hotkeyHeld)
+            {
+                var info = Marshal.PtrToStructure<Win32Methods.KBDLLHOOKSTRUCT>(lParam);
+                if (info.vkCode == Volatile.Read(ref _hotkeyKey))
+                {
+                    _hotkeyHeld = false;
                 }
             }
         }

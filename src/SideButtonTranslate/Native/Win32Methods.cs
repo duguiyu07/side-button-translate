@@ -10,6 +10,7 @@ internal static class Win32Methods
     public const int WH_KEYBOARD_LL = 13;
     public const int WH_MOUSE_LL = 14;
 
+    public const int WM_MOUSEMOVE = 0x0200;
     public const int WM_LBUTTONDOWN = 0x0201;
     public const int WM_RBUTTONDOWN = 0x0204;
     public const int WM_MBUTTONDOWN = 0x0207;
@@ -17,14 +18,35 @@ internal static class Win32Methods
     public const int WM_XBUTTONUP = 0x020C;
 
     public const int WM_KEYDOWN = 0x0100;
+    public const int WM_KEYUP = 0x0101;
     public const int WM_SYSKEYDOWN = 0x0104;
-    public const int VK_ESCAPE = 0x1B;
+    public const int WM_SYSKEYUP = 0x0105;
+    public const int VK_SHIFT = 0x10;
     public const int VK_CONTROL = 0x11;
+    public const int VK_MENU = 0x12;
+    public const int VK_ESCAPE = 0x1B;
     public const int VK_C = 0x43;
+    public const int VK_LWIN = 0x5B;
+    public const int VK_RWIN = 0x5C;
+    public const int VK_LSHIFT = 0xA0;
+    public const int VK_RSHIFT = 0xA1;
+    public const int VK_LCONTROL = 0xA2;
+    public const int VK_RCONTROL = 0xA3;
+    public const int VK_LMENU = 0xA4;
+    public const int VK_RMENU = 0xA5;
 
     public const int GWL_EXSTYLE = -20;
+    public const int WS_EX_TRANSPARENT = 0x00000020;
     public const int WS_EX_TOOLWINDOW = 0x00000080;
     public const int WS_EX_NOACTIVATE = 0x08000000;
+
+    public static readonly IntPtr HWND_TOPMOST = new(-1);
+    public const uint SWP_NOACTIVATE = 0x0010;
+    public const uint SWP_SHOWWINDOW = 0x0040;
+
+    public const uint PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
+    public const int QUNS_RUNNING_D3D_FULL_SCREEN = 3;
+    public const int QUNS_PRESENTATION_MODE = 4;
 
     public const uint INPUT_MOUSE = 0;
     public const uint INPUT_KEYBOARD = 1;
@@ -281,6 +303,56 @@ internal static class Win32Methods
     [DllImport("kernel32.dll")]
     public static extern uint GetCurrentThreadId();
 
+    [DllImport("user32.dll")]
+    public static extern short GetAsyncKeyState(int vKey);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    public static extern int GetClassName(IntPtr hWnd, StringBuilder lpClassName, int nMaxCount);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool IsWindowVisible(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool IsIconic(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    public static extern IntPtr MonitorFromWindow(IntPtr hwnd, uint dwFlags);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool SetWindowPos(
+        IntPtr hWnd,
+        IntPtr hWndInsertAfter,
+        int X,
+        int Y,
+        int cx,
+        int cy,
+        uint uFlags);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    public static extern IntPtr OpenProcess(uint dwDesiredAccess, [MarshalAs(UnmanagedType.Bool)] bool bInheritHandle, uint dwProcessId);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool CloseHandle(IntPtr hObject);
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool QueryFullProcessImageName(
+        IntPtr hProcess,
+        uint dwFlags,
+        StringBuilder lpExeName,
+        ref uint lpdwSize);
+
+    [DllImport("shell32.dll")]
+    public static extern int SHQueryUserNotificationState(out int pquns);
+
     [DllImport("dwmapi.dll")]
     private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
 
@@ -307,14 +379,43 @@ internal static class Win32Methods
             SetWindowLong32(hwnd, GWL_EXSTYLE, new IntPtr((int)updated));
     }
 
-    public static (Rect PhysicalWorkArea, double DpiX, double DpiY) GetMonitorInfoForPoint(int physX, int physY)
+    public static void MakeWindowOverlayClickThrough(IntPtr hwnd)
+    {
+        IntPtr exStyle = IntPtr.Size == 8
+            ? GetWindowLongPtr64(hwnd, GWL_EXSTYLE)
+            : GetWindowLong32(hwnd, GWL_EXSTYLE);
+        long updated = exStyle.ToInt64() | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT;
+        if (IntPtr.Size == 8)
+            SetWindowLongPtr64(hwnd, GWL_EXSTYLE, new IntPtr(updated));
+        else
+            SetWindowLong32(hwnd, GWL_EXSTYLE, new IntPtr((int)updated));
+    }
+
+    public static (Rect PhysicalMonitorBounds, Rect PhysicalWorkArea, double DpiX, double DpiY) GetMonitorBoundsAndDpiForPoint(int physX, int physY)
     {
         var pt = new POINT { X = physX, Y = physY };
         IntPtr hMonitor = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
         var mi = new MONITORINFO { cbSize = Marshal.SizeOf<MONITORINFO>() };
-        Rect workArea = GetMonitorInfo(hMonitor, ref mi)
-            ? new Rect(mi.rcWork.Left, mi.rcWork.Top, mi.rcWork.Right - mi.rcWork.Left, mi.rcWork.Bottom - mi.rcWork.Top)
-            : new Rect(0, 0, SystemParameters.PrimaryScreenWidth, SystemParameters.PrimaryScreenHeight);
+        Rect monitorBounds;
+        Rect workArea;
+        if (GetMonitorInfo(hMonitor, ref mi))
+        {
+            monitorBounds = new Rect(
+                mi.rcMonitor.Left,
+                mi.rcMonitor.Top,
+                mi.rcMonitor.Right - mi.rcMonitor.Left,
+                mi.rcMonitor.Bottom - mi.rcMonitor.Top);
+            workArea = new Rect(
+                mi.rcWork.Left,
+                mi.rcWork.Top,
+                mi.rcWork.Right - mi.rcWork.Left,
+                mi.rcWork.Bottom - mi.rcWork.Top);
+        }
+        else
+        {
+            monitorBounds = new Rect(0, 0, SystemParameters.PrimaryScreenWidth, SystemParameters.PrimaryScreenHeight);
+            workArea = monitorBounds;
+        }
 
         double dpiX = 96.0, dpiY = 96.0;
         try
@@ -330,7 +431,53 @@ internal static class Win32Methods
             // Fallback to 96 DPI on older systems.
         }
 
+        return (monitorBounds, workArea, dpiX, dpiY);
+    }
+
+    public static (Rect PhysicalWorkArea, double DpiX, double DpiY) GetMonitorInfoForPoint(int physX, int physY)
+    {
+        var (_, workArea, dpiX, dpiY) = GetMonitorBoundsAndDpiForPoint(physX, physY);
         return (workArea, dpiX, dpiY);
+    }
+
+    public static string GetProcessNameByPid(uint pid)
+    {
+        if (pid == 0)
+            return string.Empty;
+
+        IntPtr hProcess = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid);
+        if (hProcess == IntPtr.Zero)
+            return string.Empty;
+
+        try
+        {
+            var sb = new StringBuilder(512);
+            uint size = (uint)sb.Capacity;
+            if (!QueryFullProcessImageName(hProcess, 0, sb, ref size) || size == 0)
+                return string.Empty;
+
+            string fullPath = sb.ToString(0, (int)Math.Min(size, (uint)sb.Length));
+            return System.IO.Path.GetFileNameWithoutExtension(fullPath);
+        }
+        catch
+        {
+            return string.Empty;
+        }
+        finally
+        {
+            CloseHandle(hProcess);
+        }
+    }
+
+    public static uint GetCurrentHotkeyModifiers()
+    {
+        uint mods = 0;
+        if ((GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0) mods |= SideButtonTranslate.Models.HotkeyBinding.ModControl;
+        if ((GetAsyncKeyState(VK_MENU) & 0x8000) != 0) mods |= SideButtonTranslate.Models.HotkeyBinding.ModAlt;
+        if ((GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0) mods |= SideButtonTranslate.Models.HotkeyBinding.ModShift;
+        if ((GetAsyncKeyState(VK_LWIN) & 0x8000) != 0 || (GetAsyncKeyState(VK_RWIN) & 0x8000) != 0)
+            mods |= SideButtonTranslate.Models.HotkeyBinding.ModWin;
+        return mods;
     }
 
     public static string ToSimplifiedChinese(string input) =>
