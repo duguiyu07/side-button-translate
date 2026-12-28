@@ -48,12 +48,13 @@ public partial class SettingsWindow : Window
     public bool AllowCloseToExit { get; set; }
 
     private sealed record LanguageOption(LanguageCode Code, string Name);
+    private sealed record DragSensitivityComboItem(DragOcrSensitivity Value, string DisplayName);
     private sealed record OcrLangComboItem(string Tag, string DisplayName);
     private sealed record ExcludedProcessListItem(string Name, bool ShowTopDivider);
     private sealed record ProviderOption(string Id, string DisplayName, string BaseUrl, string DefaultModel);
     private sealed record LocalDictionaryListItem(
         string Name,
-        string MetaText,
+        string SizeText,
         string FilePath,
         bool ShowTopDivider);
     private sealed record PresetDictionaryListItem(
@@ -70,11 +71,20 @@ public partial class SettingsWindow : Window
         double ProgressPercent,
         bool IsIndeterminate);
 
+    private const int PageIndexGeneral = 0;
+    private const int PageIndexLlm = 1;
+    private const int PageIndexDictionary = 2;
+    private const int PageIndexExtensions = 3;
+    private const int PageIndexExclusions = 4;
+    private const int PageIndexAppearance = 5;
+    private const int PageIndexUpdates = 6;
+
     private static readonly string[] PageTitleKeys =
     [
         "Str_SectionGeneral",
         "Str_SectionLlm",
         "Str_SectionDictionary",
+        "Str_SectionExtensions",
         "Str_SectionExclusions",
         "Str_SectionAppearance",
         "Str_SectionUpdates"
@@ -121,24 +131,26 @@ public partial class SettingsWindow : Window
     private void SelectPage(int index)
     {
         StopHotkeyRecording();
-        index = Math.Clamp(index, 0, 5);
+        index = Math.Clamp(index, PageIndexGeneral, PageIndexUpdates);
         _activePageIndex = index;
 
-        PageGeneral.Visibility = index == 0 ? Visibility.Visible : Visibility.Collapsed;
-        PageLlm.Visibility = index == 1 ? Visibility.Visible : Visibility.Collapsed;
-        PageDictionary.Visibility = index == 2 ? Visibility.Visible : Visibility.Collapsed;
-        PageExclusions.Visibility = index == 3 ? Visibility.Visible : Visibility.Collapsed;
-        PageAppearance.Visibility = index == 4 ? Visibility.Visible : Visibility.Collapsed;
-        PageUpdates.Visibility = index == 5 ? Visibility.Visible : Visibility.Collapsed;
+        PageGeneral.Visibility = index == PageIndexGeneral ? Visibility.Visible : Visibility.Collapsed;
+        PageLlm.Visibility = index == PageIndexLlm ? Visibility.Visible : Visibility.Collapsed;
+        PageDictionary.Visibility = index == PageIndexDictionary ? Visibility.Visible : Visibility.Collapsed;
+        PageExtensions.Visibility = index == PageIndexExtensions ? Visibility.Visible : Visibility.Collapsed;
+        PageExclusions.Visibility = index == PageIndexExclusions ? Visibility.Visible : Visibility.Collapsed;
+        PageAppearance.Visibility = index == PageIndexAppearance ? Visibility.Visible : Visibility.Collapsed;
+        PageUpdates.Visibility = index == PageIndexUpdates ? Visibility.Visible : Visibility.Collapsed;
 
         RadioButton? targetNav = index switch
         {
-            0 => NavGeneralRadio,
-            1 => NavLlmRadio,
-            2 => NavDictionaryRadio,
-            3 => NavExclusionsRadio,
-            4 => NavAppearanceRadio,
-            5 => NavUpdatesRadio,
+            PageIndexGeneral => NavGeneralRadio,
+            PageIndexLlm => NavLlmRadio,
+            PageIndexDictionary => NavDictionaryRadio,
+            PageIndexExtensions => NavExtensionsRadio,
+            PageIndexExclusions => NavExclusionsRadio,
+            PageIndexAppearance => NavAppearanceRadio,
+            PageIndexUpdates => NavUpdatesRadio,
             _ => NavGeneralRadio
         };
         if (targetNav is not null && targetNav.IsChecked != true)
@@ -155,13 +167,14 @@ public partial class SettingsWindow : Window
 
         int index = sender switch
         {
-            _ when ReferenceEquals(sender, NavGeneralRadio) => 0,
-            _ when ReferenceEquals(sender, NavLlmRadio) => 1,
-            _ when ReferenceEquals(sender, NavDictionaryRadio) => 2,
-            _ when ReferenceEquals(sender, NavExclusionsRadio) => 3,
-            _ when ReferenceEquals(sender, NavAppearanceRadio) => 4,
-            _ when ReferenceEquals(sender, NavUpdatesRadio) => 5,
-            _ => 0
+            _ when ReferenceEquals(sender, NavGeneralRadio) => PageIndexGeneral,
+            _ when ReferenceEquals(sender, NavLlmRadio) => PageIndexLlm,
+            _ when ReferenceEquals(sender, NavDictionaryRadio) => PageIndexDictionary,
+            _ when ReferenceEquals(sender, NavExtensionsRadio) => PageIndexExtensions,
+            _ when ReferenceEquals(sender, NavExclusionsRadio) => PageIndexExclusions,
+            _ when ReferenceEquals(sender, NavAppearanceRadio) => PageIndexAppearance,
+            _ when ReferenceEquals(sender, NavUpdatesRadio) => PageIndexUpdates,
+            _ => PageIndexGeneral
         };
         SelectPage(index);
     }
@@ -181,6 +194,9 @@ public partial class SettingsWindow : Window
     private void RebuildLocalizedOptionLists()
     {
         string? selectedProviderId = ProviderCombo.SelectedValue as string;
+        DragOcrSensitivity selectedSensitivity = DragOcrSensitivityCombo.SelectedValue is DragOcrSensitivity s
+            ? s
+            : _settingsService.Current.DragOcrSensitivity;
         string? selectedOcrTag = OcrLanguageCombo.SelectedValue as string;
 
         bool wasLoading = _isLoading;
@@ -197,6 +213,18 @@ public partial class SettingsWindow : Window
 
             if (!string.IsNullOrEmpty(selectedProviderId))
                 ProviderCombo.SelectedValue = selectedProviderId;
+
+            var sensitivityItems = new List<DragSensitivityComboItem>
+            {
+                new(DragOcrSensitivity.High, LocalizationService.Get("Str_SensitivityHigh")),
+                new(DragOcrSensitivity.Medium, LocalizationService.Get("Str_SensitivityMedium")),
+                new(DragOcrSensitivity.Low, LocalizationService.Get("Str_SensitivityLow")),
+                new(DragOcrSensitivity.VeryLow, LocalizationService.Get("Str_SensitivityVeryLow"))
+            };
+            DragOcrSensitivityCombo.ItemsSource = sensitivityItems;
+            DragOcrSensitivityCombo.SelectedValue = Enum.IsDefined(selectedSensitivity)
+                ? selectedSensitivity
+                : DragOcrSensitivity.Medium;
 
             var ocrItems = new List<OcrLangComboItem>
             {
@@ -259,13 +287,15 @@ public partial class SettingsWindow : Window
             LaunchAtStartupCheck.IsChecked = s.LaunchAtStartup;
             BackSideRadio.IsChecked = s.TriggerButton == MouseSideButton.Back;
             ForwardSideRadio.IsChecked = s.TriggerButton == MouseSideButton.Forward;
-            SmartInterceptCheck.IsChecked = s.SmartIntercept;
 
             DragOcrCheck.IsChecked = s.EnableDragOcr;
+            DragOcrSensitivityCombo.SelectedValue = Enum.IsDefined(s.DragOcrSensitivity)
+                ? s.DragOcrSensitivity
+                : DragOcrSensitivity.Medium;
             OcrLanguageCombo.SelectedValue = string.IsNullOrWhiteSpace(s.OcrLanguageTag) ? "auto" : s.OcrLanguageTag;
             if (OcrLanguageCombo.SelectedValue is null)
                 OcrLanguageCombo.SelectedValue = "auto";
-            OcrLanguageCombo.IsEnabled = s.EnableDragOcr;
+            UpdateOcrSubOptionsVisibility();
 
             EnableHotkeyCheck.IsChecked = s.EnableHotkey;
             _draftHotkeyModifiers = HotkeyBinding.IsValid(s.HotkeyModifiers, s.HotkeyKey)
@@ -309,7 +339,6 @@ public partial class SettingsWindow : Window
             ThemeLightRadio.IsChecked = s.ThemeMode == AppThemeMode.Light;
             ThemeDarkRadio.IsChecked = s.ThemeMode == AppThemeMode.Dark;
 
-            UseOfflineDictCheck.IsChecked = s.UseOfflineDictionary;
             RefreshDictionaryList(reloadFromDisk: true);
 
             AutoCheckUpdatesCheck.IsChecked = s.AutoCheckUpdates;
@@ -329,24 +358,14 @@ public partial class SettingsWindow : Window
             _dictionaryService.ReloadOfflineIndices();
 
         var dicts = _dictionaryService.GetLocalDictionaries();
-        var items = dicts.Select((d, idx) =>
-        {
-            string entryText = LocalizationService.Format("Str_DictReadyFmt", d.EntryCount);
-            string sizeText = FormatFileSize(d.FileSizeBytes);
-            return new LocalDictionaryListItem(
-                d.Name,
-                $"{entryText} · {sizeText}",
-                d.FilePath,
-                ShowTopDivider: idx > 0);
-        }).ToList();
+        var items = dicts.Select((d, idx) => new LocalDictionaryListItem(
+            d.Name,
+            FormatFileSize(d.FileSizeBytes),
+            d.FilePath,
+            ShowTopDivider: idx > 0)).ToList();
 
         DictionaryListControl.ItemsSource = items;
         DictEmptyStatePanel.Visibility = items.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
-
-        int totalEntries = dicts.Sum(d => d.EntryCount);
-        DictSummaryText.Text = items.Count > 0
-            ? LocalizationService.Format("Str_DictSummaryFmt", items.Count, totalEntries)
-            : string.Empty;
 
         RefreshPresetDictionaryList();
     }
@@ -759,7 +778,7 @@ public partial class SettingsWindow : Window
         {
             LaunchAtStartup = LaunchAtStartupCheck.IsChecked == true,
             TriggerButton = ForwardSideRadio.IsChecked == true ? MouseSideButton.Forward : MouseSideButton.Back,
-            SmartIntercept = SmartInterceptCheck.IsChecked == true,
+            SmartIntercept = true,
             MyLanguage = MyLanguageCombo.SelectedValue is LanguageCode my ? my : LanguageCode.ZhHans,
             SecondLanguage = SecondLanguageCombo.SelectedValue is LanguageCode sec ? sec : LanguageCode.En,
             ProviderId = ProviderCombo.SelectedValue as string ?? "custom",
@@ -768,7 +787,7 @@ public partial class SettingsWindow : Window
             ApiKey = apiKey.Trim(),
             FontSize = Math.Round(FontSizeSlider.Value),
             ThemeMode = themeMode,
-            UseOfflineDictionary = UseOfflineDictCheck.IsChecked == true,
+            UseOfflineDictionary = true,
             AutoCheckUpdates = AutoCheckUpdatesCheck.IsChecked == true,
             EnableAppExclusions = EnableAppExclusionsCheck.IsChecked == true,
             ProtectTerminals = ProtectTerminalsCheck.IsChecked == true,
@@ -778,6 +797,9 @@ public partial class SettingsWindow : Window
             HotkeyModifiers = _draftHotkeyModifiers,
             HotkeyKey = _draftHotkeyKey,
             EnableDragOcr = DragOcrCheck.IsChecked == true,
+            DragOcrSensitivity = DragOcrSensitivityCombo.SelectedValue is DragOcrSensitivity sens
+                ? sens
+                : DragOcrSensitivity.Medium,
             OcrLanguageTag = OcrLanguageCombo.SelectedValue as string ?? "auto"
         };
     }
@@ -869,7 +891,7 @@ public partial class SettingsWindow : Window
     {
         Dispatcher.BeginInvoke(() =>
         {
-            SelectPage(5);
+            SelectPage(PageIndexUpdates);
             if (!_isDownloadingUpdate && (forceRecheck || _latestUpdateResult is null || !_latestUpdateResult.IsUpdateAvailable))
             {
                 _ = CheckUpdatesCoreAsync();
@@ -1082,7 +1104,7 @@ public partial class SettingsWindow : Window
 
                 if (accepted)
                 {
-                    SelectPage(2);
+                    SelectPage(PageIndexDictionary);
                     _ = DownloadPresetDictionaryAsync(rec.Preset);
                     return;
                 }
@@ -1112,9 +1134,18 @@ public partial class SettingsWindow : Window
 
     private void DragOcrCheck_Changed(object sender, RoutedEventArgs e)
     {
-        if (OcrLanguageCombo is null)
-            return;
-        OcrLanguageCombo.IsEnabled = DragOcrCheck.IsChecked == true;
+        UpdateOcrSubOptionsVisibility();
+    }
+
+    private void UpdateOcrSubOptionsVisibility()
+    {
+        bool enabled = DragOcrCheck.IsChecked == true;
+        if (OcrSubOptionsPanel is not null)
+            OcrSubOptionsPanel.Visibility = enabled ? Visibility.Visible : Visibility.Collapsed;
+        if (DragOcrSensitivityCombo is not null)
+            DragOcrSensitivityCombo.IsEnabled = enabled;
+        if (OcrLanguageCombo is not null)
+            OcrLanguageCombo.IsEnabled = enabled;
     }
 
     private void EnableHotkeyCheck_Changed(object sender, RoutedEventArgs e)
@@ -1139,8 +1170,7 @@ public partial class SettingsWindow : Window
         _setHotkeyRecording(true);
         HotkeyRecorderButton.Content = LocalizationService.Get("Str_HotkeyPressPrompt");
         HotkeyRecorderButton.Focus();
-        HotkeyHintText.SetResourceReference(TextBlock.ForegroundProperty, "SecondaryTextBrush");
-        HotkeyHintText.Text = LocalizationService.Get("Str_HotkeyHint");
+        HotkeyHintText.Visibility = Visibility.Collapsed;
     }
 
     private void HotkeyRecorderButton_PreviewKeyDown(object sender, KeyEventArgs e)
@@ -1171,6 +1201,7 @@ public partial class SettingsWindow : Window
         {
             HotkeyHintText.SetResourceReference(TextBlock.ForegroundProperty, "ErrorBrush");
             HotkeyHintText.Text = LocalizationService.Get("Str_HotkeyInvalidHint");
+            HotkeyHintText.Visibility = Visibility.Visible;
             return;
         }
 
@@ -1201,8 +1232,7 @@ public partial class SettingsWindow : Window
             return;
 
         HotkeyRecorderButton.Content = HotkeyBinding.FormatDisplay(_draftHotkeyModifiers, _draftHotkeyKey);
-        HotkeyHintText.SetResourceReference(TextBlock.ForegroundProperty, "SecondaryTextBrush");
-        HotkeyHintText.Text = LocalizationService.Get("Str_HotkeyHint");
+        HotkeyHintText.Visibility = Visibility.Collapsed;
     }
 
     private void EnableAppExclusionsCheck_Changed(object sender, RoutedEventArgs e)

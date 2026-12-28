@@ -35,8 +35,7 @@ internal readonly record struct GestureUpResult(
 
 internal sealed class SideButtonGestureTracker
 {
-    public const int DragThresholdPx = 12;
-    private const int DragThresholdSquared = DragThresholdPx * DragThresholdPx;
+    public const int DefaultDragThresholdPx = 36;
 
     private volatile bool _isDown;
     private volatile bool _isDragging;
@@ -56,7 +55,7 @@ internal sealed class SideButtonGestureTracker
         _isDown = true;
     }
 
-    public GestureMoveResult OnMove(int x, int y, bool dragOcrEnabled)
+    public GestureMoveResult OnMove(int x, int y, bool dragOcrEnabled, int dragThresholdPx = DefaultDragThresholdPx)
     {
         if (!_isDown || _isCancelled || !dragOcrEnabled)
             return default;
@@ -66,7 +65,8 @@ internal sealed class SideButtonGestureTracker
 
         int dx = x - _downX;
         int dy = y - _downY;
-        if ((long)dx * dx + (long)dy * dy >= DragThresholdSquared)
+        long threshold = Math.Max(1, dragThresholdPx);
+        if ((long)dx * dx + (long)dy * dy >= threshold * threshold)
         {
             _isDragging = true;
             return new GestureMoveResult(GestureMoveKind.DragStarted, _downX, _downY, x, y);
@@ -122,7 +122,9 @@ internal sealed class GlobalMouseHook : IDisposable
 
     private volatile bool _isEnabled = true;
     private volatile bool _isPopupVisible;
-    private volatile bool _enableDragOcr = true;
+    private volatile bool _enableDragOcr;
+    private volatile int _dragOcrSensitivity = (int)DragOcrSensitivity.Medium;
+    private volatile int _dragThresholdPx = DragOcrSensitivity.Medium.ToDragThresholdPx();
     private volatile bool _enableHotkey;
     private volatile bool _isSuspendedForRecording;
     private volatile int _triggerButton = (int)MouseSideButton.Back;
@@ -157,6 +159,17 @@ internal sealed class GlobalMouseHook : IDisposable
     {
         get => _enableDragOcr;
         set => _enableDragOcr = value;
+    }
+
+    public DragOcrSensitivity DragOcrSensitivity
+    {
+        get => (DragOcrSensitivity)_dragOcrSensitivity;
+        set
+        {
+            var normalized = Enum.IsDefined(value) ? value : DragOcrSensitivity.Medium;
+            _dragOcrSensitivity = (int)normalized;
+            _dragThresholdPx = normalized.ToDragThresholdPx();
+        }
     }
 
     public bool EnableHotkey
@@ -261,7 +274,7 @@ internal sealed class GlobalMouseHook : IDisposable
                     var moveInfo = Marshal.PtrToStructure<Win32Methods.MSLLHOOKSTRUCT>(lParam);
                     if (moveInfo.dwExtraInfo != Win32Methods.InjectedEventTag)
                     {
-                        var moveResult = _gesture.OnMove(moveInfo.pt.X, moveInfo.pt.Y, dragOcrEnabled: true);
+                        var moveResult = _gesture.OnMove(moveInfo.pt.X, moveInfo.pt.Y, dragOcrEnabled: true, _dragThresholdPx);
                         if (moveResult.Kind == GestureMoveKind.DragStarted)
                         {
                             Interlocked.Exchange(ref _dragMoveQueued, 0);

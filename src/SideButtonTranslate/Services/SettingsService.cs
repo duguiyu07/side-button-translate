@@ -83,6 +83,8 @@ internal sealed class SettingsService
 
     private static void NormalizeExtendedFields(AppSettings settings)
     {
+        settings.SmartIntercept = true;
+        settings.UseOfflineDictionary = true;
         settings.ExcludedProcesses = NormalizeProcessList(settings.ExcludedProcesses);
 
         if (!HotkeyBinding.IsValid(settings.HotkeyModifiers, settings.HotkeyKey))
@@ -93,6 +95,9 @@ internal sealed class SettingsService
 
         if (string.IsNullOrWhiteSpace(settings.OcrLanguageTag))
             settings.OcrLanguageTag = "auto";
+
+        if (!Enum.IsDefined(settings.DragOcrSensitivity))
+            settings.DragOcrSensitivity = DragOcrSensitivity.Medium;
     }
 
     private static List<string> NormalizeProcessList(IEnumerable<string>? rawList)

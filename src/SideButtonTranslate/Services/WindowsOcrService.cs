@@ -656,12 +656,18 @@ internal sealed partial class WindowsOcrService
         }
     }
 
+    [ThreadStatic]
+    private static bool s_roInitialized;
+
     private static void EnsureRoInitialized()
     {
+        if (s_roInitialized)
+            return;
+
         int hr = RoInitialize(RoInitMultiThreaded);
-        if (hr < 0 && hr != RpcEChangedMode)
+        if (hr >= 0 || hr == RpcEChangedMode)
         {
-            // Continue anyway; WinRT may already be initialized in another apartment.
+            s_roInitialized = true;
         }
     }
 

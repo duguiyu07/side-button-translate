@@ -1,5 +1,7 @@
 using System.IO;
 using System.IO.Compression;
+using System.Net;
+using System.Net.Http;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
@@ -57,7 +59,8 @@ internal static class Program
             ("ForegroundAppGuardTests.NormalizationTerminalsFullscreenAndBlacklist", TestForegroundAppGuard),
             ("HotkeyBindingTests.ValidationFormattingAndSettingsClone", TestHotkeyBinding),
             ("SideButtonGestureTests.ClickDragThresholdAndCancel", TestSideButtonGestureTracker),
-            ("WindowsOcrTests.CjkNormalizationAndLiveBitmapRecognition", TestWindowsOcr)
+            ("WindowsOcrTests.CjkNormalizationAndLiveBitmapRecognition", TestWindowsOcr),
+            ("TranslationStreamOrderingTests.OrderingAndCancellation", TestTranslationStreamOrdering)
         };
 
         int passed = 0;
@@ -265,6 +268,9 @@ internal static class Program
     {
         var defaults = new AppSettings();
         Assert.Equal(AppThemeMode.System, defaults.ThemeMode, "Default theme mode follows system");
+        Assert.True(!defaults.EnableDragOcr, "Default EnableDragOcr is false");
+        Assert.True(defaults.SmartIntercept, "Default SmartIntercept is true");
+        Assert.True(defaults.UseOfflineDictionary, "Default UseOfflineDictionary is true");
         Assert.Equal(7, LanguageCodeExtensions.SupportedTargetLanguages.Length, "7 supported languages");
 
         foreach (LanguageCode lang in LanguageCodeExtensions.SupportedTargetLanguages)
@@ -277,6 +283,7 @@ internal static class Program
             }
         }
 
+        Assert.Equal("扩展", LocalizationService.Get(LanguageCode.ZhHans, "Str_SectionExtensions"), "ZhHans Extensions tab text");
         Assert.Equal("应用并关闭", LocalizationService.Get(LanguageCode.ZhHans, "Str_ApplyAndClose"), "ZhHans ApplyAndClose text");
         Assert.Equal("Apply & Close", LocalizationService.Get(LanguageCode.En, "Str_ApplyAndClose"), "En ApplyAndClose text");
         Assert.Equal("好的", LocalizationService.Get(LanguageCode.ZhHans, "Str_DictPromptYes"), "ZhHans prompt Yes text");
@@ -797,32 +804,61 @@ internal static class Program
             EnableHotkey = true,
             HotkeyModifiers = HotkeyBinding.ModAlt,
             HotkeyKey = 0x51,
-            EnableDragOcr = false,
-            OcrLanguageTag = "en-US"
+            EnableDragOcr = true,
+            DragOcrSensitivity = DragOcrSensitivity.VeryLow,
+            OcrLanguageTag = "en-US",
+            SmartIntercept = false,
+            UseOfflineDictionary = false
         };
+        var defaults = new AppSettings();
+        Assert.Equal(DragOcrSensitivity.Medium, defaults.DragOcrSensitivity, "Default DragOcrSensitivity is Medium");
+        Assert.True(!defaults.EnableDragOcr, "Default EnableDragOcr is false");
         var clone = original.Clone();
         clone.ExcludedProcesses.Add("vlc");
         Assert.Equal(2, original.ExcludedProcesses.Count, "Clone makes defensive copy of ExcludedProcesses");
         Assert.Equal(3, clone.ExcludedProcesses.Count, "Mutating clone does not affect original");
         Assert.Equal(0x51u, clone.HotkeyKey, "HotkeyKey cloned");
+        Assert.True(clone.EnableDragOcr, "EnableDragOcr cloned");
+        Assert.Equal(DragOcrSensitivity.VeryLow, clone.DragOcrSensitivity, "DragOcrSensitivity cloned");
         Assert.Equal("en-US", clone.OcrLanguageTag, "OcrLanguageTag cloned");
+        Assert.True(clone.SmartIntercept, "Clone forces SmartIntercept=true");
+        Assert.True(clone.UseOfflineDictionary, "Clone forces UseOfflineDictionary=true");
+
+        string tempSettingsDir = Path.Combine(Path.GetTempPath(), $"sbt_settings_test_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempSettingsDir);
+        try
+        {
+            File.WriteAllText(
+                Path.Combine(tempSettingsDir, "settings.json"),
+                """{"SmartIntercept":false,"UseOfflineDictionary":false,"EnableDragOcr":false}""",
+                Encoding.UTF8);
+            var settingsSvc = new SettingsService(tempSettingsDir);
+            Assert.True(settingsSvc.Current.SmartIntercept, "Load forces SmartIntercept=true");
+            Assert.True(settingsSvc.Current.UseOfflineDictionary, "Load forces UseOfflineDictionary=true");
+            Assert.True(!settingsSvc.Current.EnableDragOcr, "Load preserves EnableDragOcr=false");
+        }
+        finally
+        {
+            if (Directory.Exists(tempSettingsDir))
+                Directory.Delete(tempSettingsDir, recursive: true);
+        }
     }
 
     private static void TestSideButtonGestureTracker()
     {
         var tracker = new SideButtonGestureTracker();
 
-        // 1. Short click below threshold
+        // 1. Default Medium (36px): 20px stays a click, 36px starts drag
         tracker.OnDown(100, 100);
-        var tinyMove = tracker.OnMove(105, 105, dragOcrEnabled: true); // sqrt(50) < 12
-        Assert.Equal(GestureMoveKind.None, tinyMove.Kind, "Small jitter stays a click");
-        var clickUp = tracker.OnUp(105, 105);
-        Assert.Equal(GestureUpKind.Clicked, clickUp.Kind, "Up before threshold emits Clicked");
+        var tinyMove = tracker.OnMove(120, 100, dragOcrEnabled: true); // 20 < 36
+        Assert.Equal(GestureMoveKind.None, tinyMove.Kind, "20px jitter stays a click at default Medium (36px)");
+        var clickUp = tracker.OnUp(120, 100);
+        Assert.Equal(GestureUpKind.Clicked, clickUp.Kind, "Up before default threshold emits Clicked");
 
-        // 2. Drag past threshold completes OCR drag
+        // 2. Drag past default threshold completes OCR drag
         tracker.OnDown(100, 100);
-        var startMove = tracker.OnMove(120, 100, dragOcrEnabled: true); // 20 >= 12
-        Assert.Equal(GestureMoveKind.DragStarted, startMove.Kind, "Movement >= 12px emits DragStarted");
+        var startMove = tracker.OnMove(136, 100, dragOcrEnabled: true); // 36 >= 36
+        Assert.Equal(GestureMoveKind.DragStarted, startMove.Kind, "Movement >= 36px emits DragStarted");
         Assert.Equal(100, startMove.StartX, "StartX preserved");
         var contMove = tracker.OnMove(250, 180, dragOcrEnabled: true);
         Assert.Equal(GestureMoveKind.DragMoved, contMove.Kind, "Subsequent move emits DragMoved");
@@ -833,14 +869,35 @@ internal static class Program
 
         // 3. Cancelled drag suppresses completion and click
         tracker.OnDown(100, 100);
-        Assert.Equal(GestureMoveKind.DragStarted, tracker.OnMove(130, 130, dragOcrEnabled: true).Kind, "Drag started before cancel");
+        Assert.Equal(GestureMoveKind.DragStarted, tracker.OnMove(150, 150, dragOcrEnabled: true).Kind, "Drag started before cancel");
         Assert.True(tracker.OnCancel(), "OnCancel returns true when dragging");
-        Assert.Equal(GestureUpKind.Cancelled, tracker.OnUp(130, 130).Kind, "Up after cancel emits Cancelled");
+        Assert.Equal(GestureUpKind.Cancelled, tracker.OnUp(150, 150).Kind, "Up after cancel emits Cancelled");
 
         // 4. Drag OCR disabled always yields Clicked
         tracker.OnDown(100, 100);
         Assert.Equal(GestureMoveKind.None, tracker.OnMove(300, 300, dragOcrEnabled: false).Kind, "Drag ignored when disabled");
         Assert.Equal(GestureUpKind.Clicked, tracker.OnUp(300, 300).Kind, "Up yields Clicked when drag OCR disabled");
+
+        // 5. All 4 sensitivity presets are strictly increasing and accurate at threshold-1 vs threshold
+        DragOcrSensitivity[] levels =
+        [
+            DragOcrSensitivity.High,
+            DragOcrSensitivity.Medium,
+            DragOcrSensitivity.Low,
+            DragOcrSensitivity.VeryLow
+        ];
+        int prevThreshold = 0;
+        foreach (var level in levels)
+        {
+            int threshold = level.ToDragThresholdPx();
+            Assert.True(threshold > prevThreshold, $"{level} threshold ({threshold}) > previous ({prevThreshold})");
+            prevThreshold = threshold;
+
+            tracker.OnDown(0, 0);
+            Assert.Equal(GestureMoveKind.None, tracker.OnMove(threshold - 1, 0, true, threshold).Kind, $"{level}: {threshold - 1}px stays click");
+            Assert.Equal(GestureMoveKind.DragStarted, tracker.OnMove(threshold, 0, true, threshold).Kind, $"{level}: {threshold}px starts drag");
+            Assert.Equal(GestureUpKind.DragCompleted, tracker.OnUp(threshold, 0).Kind, $"{level}: drag completes");
+        }
     }
 
     private static void TestWindowsOcr()
@@ -882,5 +939,152 @@ internal static class Program
             recognized.Contains("Hello", StringComparison.OrdinalIgnoreCase) &&
             recognized.Contains("World", StringComparison.OrdinalIgnoreCase),
             $"Live OCR should recognize 'Hello World', got '{recognized}'");
+    }
+
+    private static void TestTranslationStreamOrdering()
+    {
+        // 1. Delayed/out-of-order partial update must NEVER overwrite finalized result (FIFO & inverted)
+        foreach (bool invertedOrder in new[] { false, true })
+        {
+            var queue = new List<Action>();
+            var published = new List<TranslationUpdate>();
+            long clock = 100;
+            var gate = new TranslationUpdateGate(35, a => queue.Add(a), u => published.Add(u), () => clock);
+
+            long req1 = gate.BeginRequest();
+            gate.PublishThrottled(req1, new TranslationUpdate(true, false, false, null, null, "威尔能"));
+            clock += 10;
+            gate.PublishThrottled(req1, new TranslationUpdate(true, false, false, null, null, "威尔能发现"));
+            gate.PublishImmediate(req1, new TranslationUpdate(false, false, false, null, null, "威尔能发现玛丽。"));
+
+            if (invertedOrder)
+            {
+                for (int i = queue.Count - 1; i >= 0; i--)
+                    queue[i]();
+            }
+            else
+            {
+                foreach (var action in queue)
+                    action();
+            }
+
+            Assert.Equal(1, published.Count, $"Only finalized update published (inverted={invertedOrder})");
+            Assert.Equal("威尔能发现玛丽。", published[^1].BodyText, $"Final text preserved (inverted={invertedOrder})");
+        }
+
+        // 2. Request generation isolation: stale request 1 updates dropped after request 2 or cancel
+        {
+            var queue = new List<Action>();
+            var published = new List<TranslationUpdate>();
+            long clock = 100;
+            var gate = new TranslationUpdateGate(35, a => queue.Add(a), u => published.Add(u), () => clock);
+
+            long req1 = gate.BeginRequest();
+            gate.PublishThrottled(req1, new TranslationUpdate(true, false, false, null, null, "old partial"));
+            gate.PublishImmediate(req1, new TranslationUpdate(false, false, false, null, null, "old final"));
+
+            long req2 = gate.BeginRequest();
+            foreach (var action in queue)
+                action();
+            Assert.Equal(0, published.Count, "Stale req1 callbacks produce zero UI updates after req2 begins");
+
+            queue.Clear();
+            gate.PublishThrottled(req2, new TranslationUpdate(true, false, false, null, null, "new partial"));
+            gate.CancelCurrent();
+            foreach (var action in queue)
+                action();
+            Assert.Equal(0, published.Count, "Cancelled req2 callbacks produce zero UI updates");
+        }
+
+        // 3. LlmTranslationService streams full SSE result and cancels promptly on stalled stream
+        var settings = new AppSettings
+        {
+            ApiBaseUrl = "https://mock.local/v1",
+            ModelName = "mock-model",
+            ApiKey = "sk-test",
+            MyLanguage = LanguageCode.ZhHans,
+            SecondLanguage = LanguageCode.En
+        };
+        var plan = new TranslationPlan("Will can spot Mary.", LanguageCode.En, LanguageCode.ZhHans, QueryMode.SentenceLlmTranslation);
+
+        using (var http = new HttpClient(new FakeSseHandler(stallAfterFirstChunk: false)))
+        using (var llm = new LlmTranslationService(http))
+        {
+            var partials = new List<string>();
+            string result = llm.StreamTranslateAsync(plan, settings, p => partials.Add(p), false, CancellationToken.None)
+                .GetAwaiter().GetResult();
+            Assert.Equal("威尔能发现玛丽。", result, "StreamTranslateAsync returns concatenated SSE deltas");
+            Assert.True(partials.Count >= 2, "Partial callbacks emitted during streaming");
+        }
+
+        using (var http = new HttpClient(new FakeSseHandler(stallAfterFirstChunk: true)))
+        using (var llm = new LlmTranslationService(http))
+        using (var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(120)))
+        {
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            bool cancelled = false;
+            try
+            {
+                _ = llm.StreamTranslateAsync(plan, settings, _ => { }, false, cts.Token)
+                    .GetAwaiter().GetResult();
+            }
+            catch (OperationCanceledException)
+            {
+                cancelled = true;
+            }
+            sw.Stop();
+            Assert.True(cancelled, "Stalled SSE stream throws OperationCanceledException on cancel");
+            Assert.True(sw.ElapsedMilliseconds < 1000, $"Stalled SSE stream cancelled promptly ({sw.ElapsedMilliseconds} ms)");
+        }
+    }
+
+    private sealed class FakeSseHandler(bool stallAfterFirstChunk) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            Stream stream = stallAfterFirstChunk
+                ? new StallingSseStream()
+                : new MemoryStream(Encoding.UTF8.GetBytes(
+                    "data: {\"choices\":[{\"delta\":{\"content\":\"威尔能\"}}]}\n\n" +
+                    "data: {\"choices\":[{\"delta\":{\"content\":\"发现玛丽。\"}}]}\n\n" +
+                    "data: [DONE]\n\n"));
+
+            var response = new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StreamContent(stream)
+            };
+            return Task.FromResult(response);
+        }
+    }
+
+    private sealed class StallingSseStream : Stream
+    {
+        private readonly byte[] _firstChunk = Encoding.UTF8.GetBytes(
+            "data: {\"choices\":[{\"delta\":{\"content\":\"威尔能\"}}]}\n\n");
+        private bool _sentFirst;
+
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+        public override void Flush() { }
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException("Sync Read must not be called!");
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            if (!_sentFirst)
+            {
+                _sentFirst = true;
+                _firstChunk.CopyTo(buffer);
+                return _firstChunk.Length;
+            }
+
+            await Task.Delay(TimeSpan.FromSeconds(10), cancellationToken);
+            return 0;
+        }
     }
 }

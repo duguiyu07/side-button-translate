@@ -18,6 +18,7 @@ public partial class FloatingPopupWindow : Window
     private bool _placedAbove;
     private double _anchorBottomDip;
     private bool _isCopyConfirmed;
+    private bool _isErrorForeground;
     private string _copyableText = string.Empty;
 
     public event Action? RetryRequested;
@@ -59,7 +60,7 @@ public partial class FloatingPopupWindow : Window
         DictHeaderBlock.Visibility = Visibility.Collapsed;
         ResultTextBox.Visibility = Visibility.Collapsed;
         ResultTextBox.Text = string.Empty;
-        ResultTextBox.SetResourceReference(TextBox.ForegroundProperty, "PrimaryTextBrush");
+        SetResultForeground(isError: false);
         LoadingBlock.Visibility = Visibility.Visible;
         _copyableText = string.Empty;
         ContentScrollViewer.ScrollToTop();
@@ -126,13 +127,13 @@ public partial class FloatingPopupWindow : Window
         if (update.IsError)
         {
             DictHeaderBlock.Visibility = Visibility.Collapsed;
-            ResultTextBox.SetResourceReference(TextBox.ForegroundProperty, "ErrorBrush");
+            SetResultForeground(isError: true);
             ResultTextBox.Text = update.BodyText;
             _copyableText = update.BodyText;
             return;
         }
 
-        ResultTextBox.SetResourceReference(TextBox.ForegroundProperty, "PrimaryTextBrush");
+        SetResultForeground(isError: false);
 
         if (update.IsDictionary && !string.IsNullOrWhiteSpace(update.Headword))
         {
@@ -178,13 +179,25 @@ public partial class FloatingPopupWindow : Window
         }
     }
 
+    private void SetResultForeground(bool isError)
+    {
+        if (_isErrorForeground == isError)
+            return;
+        _isErrorForeground = isError;
+        ResultTextBox.SetResourceReference(
+            TextBox.ForegroundProperty,
+            isError ? "ErrorBrush" : "PrimaryTextBrush");
+    }
+
     private void FloatingPopupWindow_SizeChanged(object sender, SizeChangedEventArgs e)
     {
         if (!_placedAbove || !IsVisible)
             return;
 
         double visibleHeight = Math.Max(0, ActualHeight - ShadowMargin * 2);
-        Top = _anchorBottomDip - visibleHeight - ShadowMargin;
+        double targetTop = _anchorBottomDip - visibleHeight - ShadowMargin;
+        if (Math.Abs(Top - targetTop) > 0.5)
+            Top = targetTop;
     }
 
     private void ResultTextBox_PreviewMouseWheel(object sender, MouseWheelEventArgs e)

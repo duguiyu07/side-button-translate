@@ -7,13 +7,36 @@ using SideButtonTranslate.Models;
 
 namespace SideButtonTranslate.Native;
 
-internal sealed class SelectionCaptureService
+internal sealed class SelectionCaptureService : IDisposable
 {
+    private const int UiaTimeoutMs = 45;
+    private const long SlowHwndCooldownMs = 30_000;
+    private const int MaxSlowHwndEntries = 32;
+
     private readonly System.Windows.Threading.Dispatcher _uiDispatcher;
+
+    private readonly object _uiaLock = new();
+    private readonly AutoResetEvent _uiaSignal = new(false);
+    private readonly Dictionary<IntPtr, long> _slowUiaHwnds = new();
+    private readonly Thread _uiaWorkerThread;
+    private TaskCompletionSource<(bool HasText, string Text, Rect? Bounds)>? _pendingUiaTcs;
+    private int _uiaBusy;
+    private volatile bool _disposed;
+
+    private readonly object _clipboardRestoreLock = new();
+    private ClipboardSnapshot? _pendingRestoreSnapshot;
+    private CancellationTokenSource? _pendingRestoreCts;
 
     public SelectionCaptureService(System.Windows.Threading.Dispatcher uiDispatcher)
     {
         _uiDispatcher = uiDispatcher;
+        _uiaWorkerThread = new Thread(UiaWorkerLoop)
+        {
+            IsBackground = true,
+            Name = "UiaCaptureWorker"
+        };
+        _uiaWorkerThread.SetApartmentState(ApartmentState.MTA);
+        _uiaWorkerThread.Start();
     }
 
     public async Task<CapturedSelection> CaptureAsync(
@@ -23,9 +46,10 @@ internal sealed class SelectionCaptureService
         bool releaseModifiersForClipboard = false)
     {
         var cursorPoint = new Point(triggerPhysX, triggerPhysY);
+        IntPtr fgHwnd = Win32Methods.GetForegroundWindow();
 
-        // Tier 1: Fast UI Automation (zero clipboard touch, also provides exact bounding rect)
-        var uiaResult = await TryCaptureViaUiaAsync(ct).ConfigureAwait(false);
+        // Tier 1: Single-flight UI Automation on a dedicated worker thread (zero ThreadPool starvation)
+        var uiaResult = await TryCaptureViaUiaAsync(fgHwnd, ct).ConfigureAwait(false);
         if (uiaResult.HasText)
         {
             return new CapturedSelection(uiaResult.Text, uiaResult.Bounds, cursorPoint, true);
@@ -43,73 +67,181 @@ internal sealed class SelectionCaptureService
         return new CapturedSelection(string.Empty, uiaResult.Bounds ?? caretRect, cursorPoint, false);
     }
 
-    private static async Task<(bool HasText, string Text, Rect? Bounds)> TryCaptureViaUiaAsync(CancellationToken ct)
+    private async Task<(bool HasText, string Text, Rect? Bounds)> TryCaptureViaUiaAsync(IntPtr fgHwnd, CancellationToken ct)
     {
-        var task = Task.Run(() =>
+        if (_disposed)
+            return (false, string.Empty, null);
+
+        if (fgHwnd != IntPtr.Zero)
+        {
+            lock (_uiaLock)
+            {
+                if (_slowUiaHwnds.TryGetValue(fgHwnd, out long cooldownUntil))
+                {
+                    if (Environment.TickCount64 < cooldownUntil)
+                        return (false, string.Empty, null);
+                    _slowUiaHwnds.Remove(fgHwnd);
+                }
+            }
+        }
+
+        // Single-flight guard: if a previous COM call is still hung, skip UIA immediately
+        if (Interlocked.CompareExchange(ref _uiaBusy, 1, 0) != 0)
+            return (false, string.Empty, null);
+
+        var tcs = new TaskCompletionSource<(bool HasText, string Text, Rect? Bounds)>(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+
+        lock (_uiaLock)
+        {
+            if (_disposed)
+            {
+                Volatile.Write(ref _uiaBusy, 0);
+                return (false, string.Empty, null);
+            }
+            _pendingUiaTcs = tcs;
+        }
+
+        try
+        {
+            _uiaSignal.Set();
+        }
+        catch (ObjectDisposedException)
+        {
+            Volatile.Write(ref _uiaBusy, 0);
+            return (false, string.Empty, null);
+        }
+
+        using var delayCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var delayTask = Task.Delay(UiaTimeoutMs, delayCts.Token);
+        var completed = await Task.WhenAny(tcs.Task, delayTask).ConfigureAwait(false);
+
+        if (completed == tcs.Task && tcs.Task.IsCompletedSuccessfully)
+        {
+            delayCts.Cancel();
+            return tcs.Task.Result;
+        }
+
+        ct.ThrowIfCancellationRequested();
+
+        // Timed out — put this HWND on cooldown so we don't repeatedly hammer a slow UIA provider
+        if (fgHwnd != IntPtr.Zero)
+        {
+            lock (_uiaLock)
+            {
+                if (_slowUiaHwnds.Count >= MaxSlowHwndEntries)
+                    _slowUiaHwnds.Clear();
+                _slowUiaHwnds[fgHwnd] = Environment.TickCount64 + SlowHwndCooldownMs;
+            }
+        }
+
+        return (false, string.Empty, null);
+    }
+
+    private void UiaWorkerLoop()
+    {
+        while (!_disposed)
         {
             try
             {
-                var focused = AutomationElement.FocusedElement;
-                if (focused is null)
-                    return (false, string.Empty, (Rect?)null);
+                _uiaSignal.WaitOne();
+            }
+            catch (ObjectDisposedException)
+            {
+                break;
+            }
 
-                if (focused.TryGetCurrentPattern(TextPattern.Pattern, out object? patternObj) &&
-                    patternObj is TextPattern textPattern)
-                {
-                    TextPatternRange[]? ranges = textPattern.GetSelection();
-                    if (ranges is null || ranges.Length == 0)
-                        return (false, string.Empty, (Rect?)null);
+            if (_disposed)
+                break;
 
-                    var sb = new System.Text.StringBuilder();
-                    Rect? unionRect = null;
+            TaskCompletionSource<(bool HasText, string Text, Rect? Bounds)>? tcs;
+            lock (_uiaLock)
+            {
+                tcs = _pendingUiaTcs;
+                _pendingUiaTcs = null;
+            }
 
-                    foreach (var range in ranges)
-                    {
-                        string part = range.GetText(-1);
-                        if (!string.IsNullOrWhiteSpace(part))
-                            sb.Append(part);
+            if (tcs is null)
+                continue;
 
-                        try
-                        {
-                            Rect[] rects = range.GetBoundingRectangles();
-                            if (rects is not null)
-                            {
-                                foreach (var r in rects)
-                                {
-                                    if (r.IsEmpty || r.Width <= 0 || r.Height <= 0)
-                                        continue;
-                                    unionRect = unionRect.HasValue ? Rect.Union(unionRect.Value, r) : r;
-                                }
-                            }
-                        }
-                        catch
-                        {
-                            // Some providers throw on GetBoundingRectangles; text is still valid.
-                        }
-                    }
-
-                    string text = sb.ToString().Trim();
-                    return (!string.IsNullOrWhiteSpace(text), text, unionRect);
-                }
+            try
+            {
+                var result = QueryFocusedSelectionViaUia();
+                tcs.TrySetResult(result);
             }
             catch
             {
-                // Ignore UIA COM exceptions across protected or non-UIA windows.
+                tcs.TrySetResult((false, string.Empty, null));
             }
+            finally
+            {
+                Volatile.Write(ref _uiaBusy, 0);
+            }
+        }
+    }
 
-            return (false, string.Empty, (Rect?)null);
-        }, ct);
+    private static (bool HasText, string Text, Rect? Bounds) QueryFocusedSelectionViaUia()
+    {
+        try
+        {
+            var focused = AutomationElement.FocusedElement;
+            if (focused is null)
+                return (false, string.Empty, null);
 
-        var completed = await Task.WhenAny(task, Task.Delay(45, ct)).ConfigureAwait(false);
-        if (completed == task && task.IsCompletedSuccessfully)
-            return task.Result;
+            if (focused.TryGetCurrentPattern(TextPattern.Pattern, out object? patternObj) &&
+                patternObj is TextPattern textPattern)
+            {
+                TextPatternRange[]? ranges = textPattern.GetSelection();
+                if (ranges is null || ranges.Length == 0)
+                    return (false, string.Empty, null);
+
+                var sb = new System.Text.StringBuilder();
+                Rect? unionRect = null;
+
+                foreach (var range in ranges)
+                {
+                    string part = range.GetText(-1);
+                    if (!string.IsNullOrWhiteSpace(part))
+                        sb.Append(part);
+
+                    try
+                    {
+                        Rect[] rects = range.GetBoundingRectangles();
+                        if (rects is not null)
+                        {
+                            foreach (var r in rects)
+                            {
+                                if (r.IsEmpty || r.Width <= 0 || r.Height <= 0)
+                                    continue;
+                                unionRect = unionRect.HasValue ? Rect.Union(unionRect.Value, r) : r;
+                            }
+                        }
+                    }
+                    catch
+                    {
+                        // Some providers throw on GetBoundingRectangles; text is still valid.
+                    }
+                }
+
+                string text = sb.ToString().Trim();
+                return (!string.IsNullOrWhiteSpace(text), text, unionRect);
+            }
+        }
+        catch
+        {
+            // Ignore UIA COM exceptions across protected or non-UIA windows.
+        }
 
         return (false, string.Empty, null);
     }
 
     private async Task<string?> TryCaptureViaClipboardAsync(bool releaseModifiers, CancellationToken ct)
     {
-        ClipboardSnapshot? snapshot = await _uiDispatcher.InvokeAsync(CaptureClipboardSnapshot).Task.ConfigureAwait(false);
+        ClipboardSnapshot? snapshot = StealPendingRestoreSnapshot();
+        if (snapshot is null)
+        {
+            snapshot = await CaptureClipboardSnapshotAsync(ct).ConfigureAwait(false);
+        }
 
         if (releaseModifiers)
         {
@@ -130,34 +262,241 @@ internal sealed class SelectionCaptureService
         }
 
         if (seqAfter == seqBefore)
+        {
+            // No new text copied; release any stolen snapshot if nothing changed
+            if (snapshot is not null)
+            {
+                ScheduleClipboardRestore(snapshot, seqAfter);
+            }
             return null;
+        }
 
         // Tiny settle delay so target app finishes writing text format
         await Task.Delay(8, ct).ConfigureAwait(false);
-        string? captured = await _uiDispatcher.InvokeAsync(ReadClipboardUnicodeText).Task.ConfigureAwait(false);
+        string? captured = await ReadClipboardUnicodeTextAsync(ct).ConfigureAwait(false);
 
         if (snapshot is not null)
         {
             uint capturedSeq = Win32Methods.GetClipboardSequenceNumber();
-            _ = RestoreClipboardLaterAsync(snapshot, capturedSeq);
+            ScheduleClipboardRestore(snapshot, capturedSeq);
         }
 
         return captured;
     }
 
-    private async Task RestoreClipboardLaterAsync(ClipboardSnapshot snapshot, uint expectedSeq)
+    private ClipboardSnapshot? StealPendingRestoreSnapshot()
+    {
+        ClipboardSnapshot? stolen;
+        CancellationTokenSource? oldCts;
+
+        lock (_clipboardRestoreLock)
+        {
+            stolen = _pendingRestoreSnapshot;
+            oldCts = _pendingRestoreCts;
+            _pendingRestoreSnapshot = null;
+            _pendingRestoreCts = null;
+        }
+
+        if (oldCts is not null)
+        {
+            try { oldCts.Cancel(); } catch { }
+            oldCts.Dispose();
+        }
+
+        return stolen;
+    }
+
+    private void ScheduleClipboardRestore(ClipboardSnapshot snapshot, uint expectedSeq)
+    {
+        var restoreCts = new CancellationTokenSource();
+        CancellationTokenSource? oldCts;
+
+        lock (_clipboardRestoreLock)
+        {
+            oldCts = _pendingRestoreCts;
+            _pendingRestoreSnapshot = snapshot;
+            _pendingRestoreCts = restoreCts;
+        }
+
+        if (oldCts is not null)
+        {
+            try { oldCts.Cancel(); } catch { }
+            oldCts.Dispose();
+        }
+
+        _ = RestoreClipboardLaterAsync(snapshot, expectedSeq, restoreCts);
+    }
+
+    private async Task RestoreClipboardLaterAsync(
+        ClipboardSnapshot snapshot,
+        uint expectedSeq,
+        CancellationTokenSource restoreCts)
     {
         try
         {
-            await Task.Delay(160).ConfigureAwait(false);
+            await Task.Delay(160, restoreCts.Token).ConfigureAwait(false);
+
+            bool isOwner;
+            lock (_clipboardRestoreLock)
+            {
+                isOwner = ReferenceEquals(_pendingRestoreSnapshot, snapshot);
+                if (isOwner)
+                {
+                    _pendingRestoreSnapshot = null;
+                    _pendingRestoreCts = null;
+                }
+            }
+
+            if (!isOwner)
+                return;
+
             if (Win32Methods.GetClipboardSequenceNumber() != expectedSeq)
                 return; // User or app already modified clipboard (e.g. Copy button)
 
-            await _uiDispatcher.InvokeAsync(() => RestoreClipboardSnapshot(snapshot)).Task.ConfigureAwait(false);
+            await RestoreClipboardSnapshotAsync(snapshot, restoreCts.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            // Superseded by a rapid follow-up translation that reused the snapshot.
         }
         catch
         {
             // Ignore clipboard contention on restore.
+        }
+        finally
+        {
+            lock (_clipboardRestoreLock)
+            {
+                if (ReferenceEquals(_pendingRestoreCts, restoreCts))
+                {
+                    _pendingRestoreSnapshot = null;
+                    _pendingRestoreCts = null;
+                }
+            }
+            restoreCts.Dispose();
+        }
+    }
+
+    private async Task<string?> ReadClipboardUnicodeTextAsync(CancellationToken ct)
+    {
+        for (int i = 0; i < 5; i++)
+        {
+            ct.ThrowIfCancellationRequested();
+            var (ok, text) = await _uiDispatcher.InvokeAsync(TryReadClipboardUnicodeTextOnce).Task.ConfigureAwait(false);
+            if (ok)
+                return text;
+            await Task.Delay(8, ct).ConfigureAwait(false);
+        }
+        return null;
+    }
+
+    private static (bool Ok, string? Text) TryReadClipboardUnicodeTextOnce()
+    {
+        try
+        {
+            if (Clipboard.ContainsText(TextDataFormat.UnicodeText))
+                return (true, Clipboard.GetText(TextDataFormat.UnicodeText));
+            if (Clipboard.ContainsText())
+                return (true, Clipboard.GetText());
+            return (true, null);
+        }
+        catch
+        {
+            return (false, null);
+        }
+    }
+
+    private async Task<ClipboardSnapshot?> CaptureClipboardSnapshotAsync(CancellationToken ct)
+    {
+        for (int i = 0; i < 4; i++)
+        {
+            ct.ThrowIfCancellationRequested();
+            var (ok, snap) = await _uiDispatcher.InvokeAsync(TryCaptureClipboardSnapshotOnce).Task.ConfigureAwait(false);
+            if (ok)
+                return snap;
+            await Task.Delay(8, ct).ConfigureAwait(false);
+        }
+        return null;
+    }
+
+    private static (bool Ok, ClipboardSnapshot? Snapshot) TryCaptureClipboardSnapshotOnce()
+    {
+        try
+        {
+            var snap = new ClipboardSnapshot();
+            if (Clipboard.ContainsText(TextDataFormat.UnicodeText))
+                snap.UnicodeText = Clipboard.GetText(TextDataFormat.UnicodeText);
+            if (Clipboard.ContainsText(TextDataFormat.Html))
+                snap.HtmlText = Clipboard.GetText(TextDataFormat.Html);
+            if (Clipboard.ContainsText(TextDataFormat.Rtf))
+                snap.RtfText = Clipboard.GetText(TextDataFormat.Rtf);
+            if (Clipboard.ContainsFileDropList())
+                snap.FileDropList = Clipboard.GetFileDropList();
+            if (Clipboard.ContainsImage())
+                snap.Image = Clipboard.GetImage();
+            return (true, snap);
+        }
+        catch
+        {
+            return (false, null);
+        }
+    }
+
+    private async Task RestoreClipboardSnapshotAsync(ClipboardSnapshot snap, CancellationToken ct)
+    {
+        for (int i = 0; i < 4; i++)
+        {
+            ct.ThrowIfCancellationRequested();
+            bool ok = await _uiDispatcher.InvokeAsync(() => TryRestoreClipboardSnapshotOnce(snap)).Task.ConfigureAwait(false);
+            if (ok)
+                return;
+            await Task.Delay(8, ct).ConfigureAwait(false);
+        }
+    }
+
+    private static bool TryRestoreClipboardSnapshotOnce(ClipboardSnapshot snap)
+    {
+        try
+        {
+            var data = new DataObject();
+            bool hasAny = false;
+
+            if (!string.IsNullOrEmpty(snap.UnicodeText))
+            {
+                data.SetText(snap.UnicodeText, TextDataFormat.UnicodeText);
+                hasAny = true;
+            }
+            if (!string.IsNullOrEmpty(snap.HtmlText))
+            {
+                data.SetText(snap.HtmlText, TextDataFormat.Html);
+                hasAny = true;
+            }
+            if (!string.IsNullOrEmpty(snap.RtfText))
+            {
+                data.SetText(snap.RtfText, TextDataFormat.Rtf);
+                hasAny = true;
+            }
+            if (snap.FileDropList is not null && snap.FileDropList.Count > 0)
+            {
+                data.SetFileDropList(snap.FileDropList);
+                hasAny = true;
+            }
+            if (snap.Image is not null)
+            {
+                data.SetImage(snap.Image);
+                hasAny = true;
+            }
+
+            if (hasAny)
+                Clipboard.SetDataObject(data, true);
+            else
+                Clipboard.Clear();
+
+            return true;
+        }
+        catch
+        {
+            return false;
         }
     }
 
@@ -226,102 +565,6 @@ internal sealed class SelectionCaptureService
         }
     };
 
-    private static string? ReadClipboardUnicodeText()
-    {
-        for (int i = 0; i < 5; i++)
-        {
-            try
-            {
-                if (Clipboard.ContainsText(TextDataFormat.UnicodeText))
-                    return Clipboard.GetText(TextDataFormat.UnicodeText);
-                if (Clipboard.ContainsText())
-                    return Clipboard.GetText();
-                return null;
-            }
-            catch
-            {
-                Thread.Sleep(8);
-            }
-        }
-        return null;
-    }
-
-    private static ClipboardSnapshot? CaptureClipboardSnapshot()
-    {
-        for (int i = 0; i < 4; i++)
-        {
-            try
-            {
-                var snap = new ClipboardSnapshot();
-                if (Clipboard.ContainsText(TextDataFormat.UnicodeText))
-                    snap.UnicodeText = Clipboard.GetText(TextDataFormat.UnicodeText);
-                if (Clipboard.ContainsText(TextDataFormat.Html))
-                    snap.HtmlText = Clipboard.GetText(TextDataFormat.Html);
-                if (Clipboard.ContainsText(TextDataFormat.Rtf))
-                    snap.RtfText = Clipboard.GetText(TextDataFormat.Rtf);
-                if (Clipboard.ContainsFileDropList())
-                    snap.FileDropList = Clipboard.GetFileDropList();
-                if (Clipboard.ContainsImage())
-                    snap.Image = Clipboard.GetImage();
-                return snap;
-            }
-            catch
-            {
-                Thread.Sleep(8);
-            }
-        }
-        return null;
-    }
-
-    private static void RestoreClipboardSnapshot(ClipboardSnapshot snap)
-    {
-        for (int i = 0; i < 4; i++)
-        {
-            try
-            {
-                var data = new DataObject();
-                bool hasAny = false;
-
-                if (!string.IsNullOrEmpty(snap.UnicodeText))
-                {
-                    data.SetText(snap.UnicodeText, TextDataFormat.UnicodeText);
-                    hasAny = true;
-                }
-                if (!string.IsNullOrEmpty(snap.HtmlText))
-                {
-                    data.SetText(snap.HtmlText, TextDataFormat.Html);
-                    hasAny = true;
-                }
-                if (!string.IsNullOrEmpty(snap.RtfText))
-                {
-                    data.SetText(snap.RtfText, TextDataFormat.Rtf);
-                    hasAny = true;
-                }
-                if (snap.FileDropList is not null && snap.FileDropList.Count > 0)
-                {
-                    data.SetFileDropList(snap.FileDropList);
-                    hasAny = true;
-                }
-                if (snap.Image is not null)
-                {
-                    data.SetImage(snap.Image);
-                    hasAny = true;
-                }
-
-                if (hasAny)
-                    Clipboard.SetDataObject(data, true);
-                else
-                    Clipboard.Clear();
-
-                return;
-            }
-            catch
-            {
-                Thread.Sleep(8);
-            }
-        }
-    }
-
     private static Rect? TryGetForegroundCaretRect()
     {
         try
@@ -350,6 +593,25 @@ internal sealed class SelectionCaptureService
         {
             return null;
         }
+    }
+
+    public void Dispose()
+    {
+        if (_disposed)
+            return;
+
+        _disposed = true;
+        StealPendingRestoreSnapshot();
+
+        lock (_uiaLock)
+        {
+            _pendingUiaTcs?.TrySetResult((false, string.Empty, null));
+            _pendingUiaTcs = null;
+        }
+
+        try { _uiaSignal.Set(); } catch { }
+        _uiaWorkerThread.Join(TimeSpan.FromMilliseconds(250));
+        _uiaSignal.Dispose();
     }
 
     private sealed class ClipboardSnapshot

@@ -154,12 +154,10 @@ internal sealed class LlmTranslationService : IDisposable
         using var reader = new StreamReader(stream, Encoding.UTF8);
 
         var accumulated = new StringBuilder();
-        while (!reader.EndOfStream)
+        string? line;
+        while ((line = await reader.ReadLineAsync(ct).ConfigureAwait(false)) is not null)
         {
             ct.ThrowIfCancellationRequested();
-            string? line = await reader.ReadLineAsync(ct).ConfigureAwait(false);
-            if (line is null)
-                break;
 
             if (LlmStreamParser.TryParseSseLine(line, out string? delta, out bool isDone))
             {

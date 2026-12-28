@@ -15,6 +15,26 @@ public enum AppThemeMode
     System
 }
 
+public enum DragOcrSensitivity
+{
+    High,
+    Medium,
+    Low,
+    VeryLow
+}
+
+public static class DragOcrSensitivityExtensions
+{
+    public static int ToDragThresholdPx(this DragOcrSensitivity sensitivity) => sensitivity switch
+    {
+        DragOcrSensitivity.High => 20,
+        DragOcrSensitivity.Medium => 36,
+        DragOcrSensitivity.Low => 60,
+        DragOcrSensitivity.VeryLow => 96,
+        _ => 36
+    };
+}
+
 public record LlmProviderPreset(
     string Id,
     string DisplayName,
@@ -67,14 +87,15 @@ public sealed class AppSettings
     public uint HotkeyModifiers { get; set; } = HotkeyBinding.DefaultModifiers;
     public uint HotkeyKey { get; set; } = HotkeyBinding.DefaultKey;
 
-    public bool EnableDragOcr { get; set; } = true;
+    public bool EnableDragOcr { get; set; } = false;
+    public DragOcrSensitivity DragOcrSensitivity { get; set; } = DragOcrSensitivity.Medium;
     public string OcrLanguageTag { get; set; } = "auto";
 
     public AppSettings Clone() => new()
     {
         LaunchAtStartup = LaunchAtStartup,
         TriggerButton = TriggerButton,
-        SmartIntercept = SmartIntercept,
+        SmartIntercept = true,
         MyLanguage = MyLanguage,
         SecondLanguage = SecondLanguage,
         ProviderId = ProviderId,
@@ -84,7 +105,7 @@ public sealed class AppSettings
         ApiKey = ApiKey,
         FontSize = Math.Clamp(FontSize, 11.0, 18.0),
         ThemeMode = ThemeMode,
-        UseOfflineDictionary = UseOfflineDictionary,
+        UseOfflineDictionary = true,
         AutoCheckUpdates = AutoCheckUpdates,
         EnableAppExclusions = EnableAppExclusions,
         ProtectTerminals = ProtectTerminals,
@@ -94,6 +115,7 @@ public sealed class AppSettings
         HotkeyModifiers = HotkeyModifiers,
         HotkeyKey = HotkeyKey,
         EnableDragOcr = EnableDragOcr,
+        DragOcrSensitivity = Enum.IsDefined(DragOcrSensitivity) ? DragOcrSensitivity : DragOcrSensitivity.Medium,
         OcrLanguageTag = string.IsNullOrWhiteSpace(OcrLanguageTag) ? "auto" : OcrLanguageTag
     };
 }

@@ -11,6 +11,13 @@ internal readonly record struct ForegroundAppInfo(string ProcessName, bool IsFul
 
 internal static class ForegroundAppGuard
 {
+    private const long QunsCacheTtlMs = 500;
+    private static readonly object CacheLock = new();
+    private static IntPtr _cachedHwnd;
+    private static string _cachedProcessName = string.Empty;
+    private static long _cachedQunsTick;
+    private static bool _cachedQunsFullscreen;
+
     public static readonly HashSet<string> BuiltInTerminalProcesses = new(StringComparer.OrdinalIgnoreCase)
     {
         "windowsterminal",
@@ -104,8 +111,30 @@ internal static class ForegroundAppGuard
         if (!settings.EnableAppExclusions)
             return false;
 
-        var info = GetForegroundAppInfo();
-        return ShouldBypass(info.ProcessName, info.IsFullscreen, settings);
+        IntPtr hwnd = Win32Methods.GetForegroundWindow();
+        if (hwnd == IntPtr.Zero)
+            return false;
+
+        string processName = GetCachedProcessName(hwnd);
+        if (string.Equals(processName, "sidebuttontranslate", StringComparison.OrdinalIgnoreCase))
+            return false;
+
+        if (settings.ProtectTerminals && !string.IsNullOrEmpty(processName) && BuiltInTerminalProcesses.Contains(processName))
+            return true;
+
+        if (!string.IsNullOrEmpty(processName) && settings.ExcludedProcesses is { Count: > 0 } excluded)
+        {
+            for (int i = 0; i < excluded.Count; i++)
+            {
+                if (string.Equals(NormalizeProcessName(excluded[i]), processName, StringComparison.OrdinalIgnoreCase))
+                    return true;
+            }
+        }
+
+        if (settings.AutoPauseInFullscreen && IsWindowFullscreen(hwnd, processName))
+            return true;
+
+        return false;
     }
 
     public static ForegroundAppInfo GetForegroundAppInfo()
@@ -114,11 +143,61 @@ internal static class ForegroundAppGuard
         if (hwnd == IntPtr.Zero)
             return new ForegroundAppInfo(string.Empty, false);
 
+        string processName = GetCachedProcessName(hwnd);
+        bool isFullscreen = IsWindowFullscreen(hwnd, processName);
+        return new ForegroundAppInfo(processName, isFullscreen);
+    }
+
+    private static string GetCachedProcessName(IntPtr hwnd)
+    {
+        lock (CacheLock)
+        {
+            if (hwnd == _cachedHwnd)
+                return _cachedProcessName;
+        }
+
         Win32Methods.GetWindowThreadProcessId(hwnd, out uint pid);
         string processName = NormalizeProcessName(Win32Methods.GetProcessNameByPid(pid));
 
-        bool isFullscreen = IsWindowFullscreen(hwnd, processName);
-        return new ForegroundAppInfo(processName, isFullscreen);
+        lock (CacheLock)
+        {
+            _cachedHwnd = hwnd;
+            _cachedProcessName = processName;
+        }
+
+        return processName;
+    }
+
+    private static bool IsQunsFullscreenCached()
+    {
+        long now = Environment.TickCount64;
+        lock (CacheLock)
+        {
+            if (_cachedQunsTick != 0 && now - _cachedQunsTick < QunsCacheTtlMs)
+                return _cachedQunsFullscreen;
+        }
+
+        bool isFs = false;
+        try
+        {
+            if (Win32Methods.SHQueryUserNotificationState(out int quns) == 0 &&
+                quns is Win32Methods.QUNS_RUNNING_D3D_FULL_SCREEN or Win32Methods.QUNS_PRESENTATION_MODE)
+            {
+                isFs = true;
+            }
+        }
+        catch
+        {
+            // Ignore shell query errors.
+        }
+
+        lock (CacheLock)
+        {
+            _cachedQunsTick = now;
+            _cachedQunsFullscreen = isFs;
+        }
+
+        return isFs;
     }
 
     private static bool IsWindowFullscreen(IntPtr hwnd, string normalizedProcessName)
@@ -138,40 +217,32 @@ internal static class ForegroundAppGuard
 
         try
         {
-            if (Win32Methods.SHQueryUserNotificationState(out int quns) == 0 &&
-                quns is Win32Methods.QUNS_RUNNING_D3D_FULL_SCREEN or Win32Methods.QUNS_PRESENTATION_MODE)
+            if (Win32Methods.GetWindowRect(hwnd, out Win32Methods.RECT rc))
             {
-                return true;
+                IntPtr hMonitor = Win32Methods.MonitorFromWindow(hwnd, Win32Methods.MONITOR_DEFAULTTONEAREST);
+                if (hMonitor != IntPtr.Zero)
+                {
+                    var mi = new Win32Methods.MONITORINFO { cbSize = Marshal.SizeOf<Win32Methods.MONITORINFO>() };
+                    if (Win32Methods.GetMonitorInfo(hMonitor, ref mi))
+                    {
+                        Win32Methods.RECT mon = mi.rcMonitor;
+                        if (rc.Left <= mon.Left &&
+                            rc.Top <= mon.Top &&
+                            rc.Right >= mon.Right &&
+                            rc.Bottom >= mon.Bottom)
+                        {
+                            return true;
+                        }
+                    }
+                }
             }
         }
         catch
         {
-            // Ignore shell query errors.
+            // Fall through to shell notification check.
         }
 
-        try
-        {
-            if (!Win32Methods.GetWindowRect(hwnd, out Win32Methods.RECT rc))
-                return false;
-
-            IntPtr hMonitor = Win32Methods.MonitorFromWindow(hwnd, Win32Methods.MONITOR_DEFAULTTONEAREST);
-            if (hMonitor == IntPtr.Zero)
-                return false;
-
-            var mi = new Win32Methods.MONITORINFO { cbSize = Marshal.SizeOf<Win32Methods.MONITORINFO>() };
-            if (!Win32Methods.GetMonitorInfo(hMonitor, ref mi))
-                return false;
-
-            Win32Methods.RECT mon = mi.rcMonitor;
-            return rc.Left <= mon.Left &&
-                   rc.Top <= mon.Top &&
-                   rc.Right >= mon.Right &&
-                   rc.Bottom >= mon.Bottom;
-        }
-        catch
-        {
-            return false;
-        }
+        return IsQunsFullscreenCached();
     }
 
     public static IReadOnlyList<string> GetRunningWindowedProcessNames()

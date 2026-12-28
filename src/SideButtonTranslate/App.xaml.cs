@@ -40,6 +40,9 @@ public partial class App : Application
     private bool _isCurrentThemeDark = true;
     private UpdateCheckResult? _availableUpdate;
     private bool _balloonForUpdateAvailable;
+    private int _latestOcrDragX;
+    private int _latestOcrDragY;
+    private int _ocrDragUiPending;
 
     protected override void OnStartup(StartupEventArgs e)
     {
@@ -96,6 +99,7 @@ public partial class App : Application
         {
             TriggerButton = _settingsService.Current.TriggerButton,
             EnableDragOcr = _settingsService.Current.EnableDragOcr,
+            DragOcrSensitivity = _settingsService.Current.DragOcrSensitivity,
             EnableHotkey = _settingsService.Current.EnableHotkey,
             HotkeyModifiers = _settingsService.Current.HotkeyModifiers,
             HotkeyKey = _settingsService.Current.HotkeyKey,
@@ -121,7 +125,18 @@ public partial class App : Application
         };
         _mouseHook.SideButtonDragMoved += (cx, cy) =>
         {
-            Dispatcher.BeginInvoke(() => _ocrOverlay?.UpdateSelection(cx, cy));
+            Volatile.Write(ref _latestOcrDragX, cx);
+            Volatile.Write(ref _latestOcrDragY, cy);
+            if (Interlocked.Exchange(ref _ocrDragUiPending, 1) == 0)
+            {
+                Dispatcher.BeginInvoke(() =>
+                {
+                    Interlocked.Exchange(ref _ocrDragUiPending, 0);
+                    _ocrOverlay?.UpdateSelection(
+                        Volatile.Read(ref _latestOcrDragX),
+                        Volatile.Read(ref _latestOcrDragY));
+                });
+            }
         };
         _mouseHook.SideButtonDragCancelled += () =>
         {
@@ -218,6 +233,7 @@ public partial class App : Application
         {
             _mouseHook.TriggerButton = updated.TriggerButton;
             _mouseHook.EnableDragOcr = updated.EnableDragOcr;
+            _mouseHook.DragOcrSensitivity = updated.DragOcrSensitivity;
             _mouseHook.EnableHotkey = updated.EnableHotkey;
             _mouseHook.HotkeyModifiers = updated.HotkeyModifiers;
             _mouseHook.HotkeyKey = updated.HotkeyKey;
@@ -403,7 +419,7 @@ public partial class App : Application
         _ipcCts = new CancellationTokenSource();
         CancellationToken ct = _ipcCts.Token;
 
-        Task.Run(() =>
+        var ipcThread = new Thread(() =>
         {
             while (!ct.IsCancellationRequested && _showSettingsEvent is not null)
             {
@@ -412,7 +428,12 @@ public partial class App : Application
                     Dispatcher.BeginInvoke(ShowSettingsWindow);
                 }
             }
-        }, ct);
+        })
+        {
+            IsBackground = true,
+            Name = "IpcWakeupThread"
+        };
+        ipcThread.Start();
     }
 
     private static void TrySignalExistingInstance()
@@ -473,6 +494,7 @@ public partial class App : Application
         _ocrOverlay?.Close();
         _popupWindow?.Close();
         _mouseHook?.Dispose();
+        _captureService?.Dispose();
         _coordinator?.Dispose();
         _updateService?.Dispose();
 

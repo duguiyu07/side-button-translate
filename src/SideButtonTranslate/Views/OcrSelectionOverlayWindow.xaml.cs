@@ -39,7 +39,6 @@ public partial class OcrSelectionOverlayWindow : Window
         double dipH = monBounds.Height / _scaleY;
         Width = dipW;
         Height = dipH;
-        FullScreenGeometry.Rect = new Rect(0, 0, dipW, dipH);
 
         UpdateGeometry(curPhysX, curPhysY);
 
@@ -123,8 +122,35 @@ public partial class OcrSelectionOverlayWindow : Window
         double dipW = physW / _scaleX;
         double dipH = physH / _scaleY;
 
-        var selRect = new Rect(dipLeft, dipTop, dipW, dipH);
-        SelectionCutoutGeometry.Rect = selRect;
+        double monDipW = _monitorPhysBounds.Width / _scaleX;
+        double monDipH = _monitorPhysBounds.Height / _scaleY;
+
+        double clampedDipLeft = Math.Clamp(dipLeft, 0, monDipW);
+        double clampedDipTop = Math.Clamp(dipTop, 0, monDipH);
+        double clampedDipW = Math.Clamp(dipW, 0, Math.Max(0, monDipW - clampedDipLeft));
+        double clampedDipH = Math.Clamp(dipH, 0, Math.Max(0, monDipH - clampedDipTop));
+
+        Canvas.SetLeft(TopDimRect, 0);
+        Canvas.SetTop(TopDimRect, 0);
+        TopDimRect.Width = Math.Max(0, monDipW);
+        TopDimRect.Height = Math.Max(0, clampedDipTop);
+
+        double bottomTop = clampedDipTop + clampedDipH;
+        Canvas.SetLeft(BottomDimRect, 0);
+        Canvas.SetTop(BottomDimRect, bottomTop);
+        BottomDimRect.Width = Math.Max(0, monDipW);
+        BottomDimRect.Height = Math.Max(0, monDipH - bottomTop);
+
+        Canvas.SetLeft(LeftDimRect, 0);
+        Canvas.SetTop(LeftDimRect, clampedDipTop);
+        LeftDimRect.Width = Math.Max(0, clampedDipLeft);
+        LeftDimRect.Height = Math.Max(0, clampedDipH);
+
+        double rightLeft = clampedDipLeft + clampedDipW;
+        Canvas.SetLeft(RightDimRect, rightLeft);
+        Canvas.SetTop(RightDimRect, clampedDipTop);
+        RightDimRect.Width = Math.Max(0, monDipW - rightLeft);
+        RightDimRect.Height = Math.Max(0, clampedDipH);
 
         Canvas.SetLeft(SelectionBorder, dipLeft);
         Canvas.SetTop(SelectionBorder, dipTop);
@@ -135,9 +161,6 @@ public partial class OcrSelectionOverlayWindow : Window
         BadgeBorder.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
         double badgeW = BadgeBorder.DesiredSize.Width;
         double badgeH = BadgeBorder.DesiredSize.Height;
-
-        double monDipW = _monitorPhysBounds.Width / _scaleX;
-        double monDipH = _monitorPhysBounds.Height / _scaleY;
 
         double badgeX = Math.Clamp(dipLeft, 4, Math.Max(4, monDipW - badgeW - 4));
         double badgeY = dipTop + dipH + 6;
