@@ -39,7 +39,7 @@ internal sealed partial class WindowsOcrService
     private IReadOnlyList<OcrLanguageOption>? _cachedLanguages;
     private uint? _cachedMaxDimension;
 
-    [GeneratedRegex(@"(?<=[\u4E00-\u9FFF\u3400-\u4DBF\u3040-\u30FF\u3000-\u303F\uFF00-\uFFEF])[ \t]+(?=[\u4E00-\u9FFF\u3400-\u4DBF\u3040-\u30FF\u3000-\u303F\uFF00-\uFFEF])", RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"(?<=[\u4E00-\u9FFF\u3400-\u4DBF\u3040-\u30FF\u3000-\u303F\uFF00-\uFFEF\u2014\u2018-\u201F])[ \t]+(?=[\u4E00-\u9FFF\u3400-\u4DBF\u3040-\u30FF\u3000-\u303F\uFF00-\uFFEF\u2014\u2018-\u201F])", RegexOptions.CultureInvariant)]
     private static partial Regex CjkInnerSpaceRegex();
 
     #region COM / WinRT delegates
@@ -186,69 +186,302 @@ internal sealed partial class WindowsOcrService
                 return string.Empty;
 
             uint maxDim = GetMaxImageDimension();
-            using var prepared = ScreenCaptureService.PrepareForOcr(bitmap, maxDim);
-            byte[] bgraBytes = ExtractPArgbBytes(prepared, out int width, out int height);
+            bool wasDark = ScreenCaptureService.IsDarkBackground(ScreenCaptureService.SampleBorderAverageColor(bitmap));
 
-            string preferredTag = string.IsNullOrWhiteSpace(settings.OcrLanguageTag)
-                ? "auto"
-                : settings.OcrLanguageTag.Trim();
-
-            if (!string.Equals(preferredTag, "auto", StringComparison.OrdinalIgnoreCase))
+            // Pass 1: grayscale luminance + dark-mode inversion + percentile contrast stretch + unsharp mask
+            string pass1;
+            using (var enhanced = ScreenCaptureService.PrepareEnhancedForOcr(bitmap, maxDim, forceInvert: wasDark))
             {
-                string? exactMatch = available
-                    .FirstOrDefault(l => string.Equals(l.LanguageTag, preferredTag, StringComparison.OrdinalIgnoreCase))
-                    ?.LanguageTag;
-
-                return RecognizeBytesWithTag(bgraBytes, width, height, exactMatch, ct);
+                byte[] bgra = ExtractPArgbBytes(enhanced, out int width, out int height);
+                pass1 = RecognizePreparedBitmap(bgra, width, height, settings, available, ct);
             }
 
-            // Smart auto language routing based on MyLanguage (A) and SecondLanguage (B)
-            string? myTag = FindMatchingInstalledTag(settings.MyLanguage, available);
-            string? secondTag = FindMatchingInstalledTag(settings.SecondLanguage, available);
+            if (!string.IsNullOrWhiteSpace(pass1) && !IsWeakOcrResult(pass1))
+                return pass1;
 
-            bool secondIsCjk = settings.SecondLanguage is LanguageCode.Ja or LanguageCode.ZhHans or LanguageCode.ZhHant;
-            bool myIsCjk = settings.MyLanguage is LanguageCode.ZhHans or LanguageCode.ZhHant or LanguageCode.Ja;
-
-            if (secondIsCjk && !string.IsNullOrEmpty(secondTag))
+            // Pass 2: plain high-quality upscaled bitmap (rescues colored/gradient text or thin anti-aliased glyphs)
+            string best = pass1;
+            double bestScore = ScoreOcrText(pass1);
+            using (var upscaled = ScreenCaptureService.PrepareUpscaledForOcr(bitmap, maxDim))
             {
-                string first = RecognizeBytesWithTag(bgraBytes, width, height, secondTag, ct);
-                if (!string.IsNullOrWhiteSpace(first))
+                byte[] bgra = ExtractPArgbBytes(upscaled, out int width, out int height);
+                string pass2 = RecognizePreparedBitmap(bgra, width, height, settings, available, ct);
+                double score2 = ScoreOcrText(pass2);
+                if (score2 > bestScore)
+                {
+                    best = pass2;
+                    bestScore = score2;
+                }
+            }
+
+            if (!string.IsNullOrWhiteSpace(best))
+                return best;
+
+            // Pass 3: inverted polarity (rescues white-on-dark buttons embedded inside light-bordered captures)
+            using (var inverted = ScreenCaptureService.PrepareEnhancedForOcr(bitmap, maxDim, forceInvert: !wasDark))
+            {
+                byte[] bgra = ExtractPArgbBytes(inverted, out int width, out int height);
+                string pass3 = RecognizePreparedBitmap(bgra, width, height, settings, available, ct);
+                if (!string.IsNullOrWhiteSpace(pass3))
+                    return pass3;
+            }
+
+            return string.Empty;
+        }, ct);
+    }
+
+    private static string RecognizePreparedBitmap(
+        byte[] bgraBytes,
+        int width,
+        int height,
+        AppSettings settings,
+        IReadOnlyList<OcrLanguageOption> available,
+        CancellationToken ct)
+    {
+        string preferredTag = string.IsNullOrWhiteSpace(settings.OcrLanguageTag)
+            ? "auto"
+            : settings.OcrLanguageTag.Trim();
+
+        if (!string.Equals(preferredTag, "auto", StringComparison.OrdinalIgnoreCase))
+        {
+            string? exactMatch = available
+                .FirstOrDefault(l => string.Equals(l.LanguageTag, preferredTag, StringComparison.OrdinalIgnoreCase))
+                ?.LanguageTag;
+
+            return RecognizeBytesWithTag(bgraBytes, width, height, exactMatch, ct);
+        }
+
+        // Smart auto language routing based on MyLanguage (A) and SecondLanguage (B)
+        string? myTag = FindMatchingInstalledTag(settings.MyLanguage, available);
+        string? secondTag = FindMatchingInstalledTag(settings.SecondLanguage, available);
+
+        bool secondIsCjk = settings.SecondLanguage is LanguageCode.Ja or LanguageCode.ZhHans or LanguageCode.ZhHant;
+        bool myIsCjk = settings.MyLanguage is LanguageCode.ZhHans or LanguageCode.ZhHant or LanguageCode.Ja;
+
+        if (secondIsCjk && myIsCjk && !string.IsNullOrEmpty(secondTag))
+        {
+            string first = RecognizeBytesWithTag(bgraBytes, width, height, secondTag, ct);
+            if (!string.IsNullOrWhiteSpace(first) && ContainsKana(first))
+                return first;
+
+            if (!string.IsNullOrEmpty(myTag) && !string.Equals(myTag, secondTag, StringComparison.OrdinalIgnoreCase))
+            {
+                string second = RecognizeBytesWithTag(bgraBytes, width, height, myTag, ct);
+                if (string.IsNullOrWhiteSpace(first))
+                    return second;
+                if (string.IsNullOrWhiteSpace(second))
                     return first;
 
-                if (!string.IsNullOrEmpty(myTag) && !string.Equals(myTag, secondTag, StringComparison.OrdinalIgnoreCase))
-                    return RecognizeBytesWithTag(bgraBytes, width, height, myTag, ct);
-
-                return string.Empty;
+                return ScoreOcrText(second) >= ScoreOcrText(first) ? second : first;
             }
 
-            if (myIsCjk && !string.IsNullOrEmpty(myTag))
+            return first;
+        }
+
+        if (secondIsCjk && !string.IsNullOrEmpty(secondTag))
+        {
+            string first = RecognizeBytesWithTag(bgraBytes, width, height, secondTag, ct);
+            if (!string.IsNullOrEmpty(myTag) &&
+                !string.Equals(myTag, secondTag, StringComparison.OrdinalIgnoreCase) &&
+                ShouldQueryLatinFallback(first))
             {
-                string first = RecognizeBytesWithTag(bgraBytes, width, height, myTag, ct);
-                if (!string.IsNullOrEmpty(secondTag) &&
-                    !string.Equals(secondTag, myTag, StringComparison.OrdinalIgnoreCase) &&
-                    (string.IsNullOrWhiteSpace(first) || (!ContainsCjkOrKana(first) && ContainsLatinLetters(first))))
-                {
-                    string second = RecognizeBytesWithTag(bgraBytes, width, height, secondTag, ct);
-                    if (!string.IsNullOrWhiteSpace(second))
-                        return second;
-                }
-                return first;
+                string second = RecognizeBytesWithTag(bgraBytes, width, height, myTag, ct);
+                return SelectBestAutoCandidate(first, secondTag, second, myTag);
             }
 
-            string? chosenTag = secondTag ?? myTag;
-            string result = RecognizeBytesWithTag(bgraBytes, width, height, chosenTag, ct);
+            return first;
+        }
+
+        if (myIsCjk && !string.IsNullOrEmpty(myTag))
+        {
+            string first = RecognizeBytesWithTag(bgraBytes, width, height, myTag, ct);
+            if (!string.IsNullOrEmpty(secondTag) &&
+                !string.Equals(secondTag, myTag, StringComparison.OrdinalIgnoreCase) &&
+                ShouldQueryLatinFallback(first))
+            {
+                string second = RecognizeBytesWithTag(bgraBytes, width, height, secondTag, ct);
+                return SelectBestAutoCandidate(first, myTag, second, secondTag);
+            }
+
+            return first;
+        }
+
+        string? chosenTag = secondTag ?? myTag;
+        string result = RecognizeBytesWithTag(bgraBytes, width, height, chosenTag, ct);
+        if (!string.IsNullOrWhiteSpace(result))
+            return result;
+
+        if (!string.IsNullOrEmpty(myTag) && !string.Equals(myTag, chosenTag, StringComparison.OrdinalIgnoreCase))
+        {
+            result = RecognizeBytesWithTag(bgraBytes, width, height, myTag, ct);
             if (!string.IsNullOrWhiteSpace(result))
                 return result;
+        }
 
-            if (!string.IsNullOrEmpty(myTag) && !string.Equals(myTag, chosenTag, StringComparison.OrdinalIgnoreCase))
+        return RecognizeBytesWithTag(bgraBytes, width, height, available[0].LanguageTag, ct);
+    }
+
+    private static bool ShouldQueryLatinFallback(string cjkEngineText)
+    {
+        if (string.IsNullOrWhiteSpace(cjkEngineText))
+            return true;
+
+        var (cjkCount, latinCount, _, _) = CountScriptStats(cjkEngineText);
+        if (latinCount == 0)
+            return false;
+
+        return cjkCount == 0 || cjkCount * 3 <= latinCount || !HasContiguousCjkRun(cjkEngineText, 2);
+    }
+
+    private static bool IsWeakOcrResult(string text)
+    {
+        if (string.IsNullOrWhiteSpace(text))
+            return true;
+
+        int lettersAndCjk = 0;
+        int noise = 0;
+        foreach (char ch in text)
+        {
+            if (char.IsWhiteSpace(ch))
+                continue;
+            if (LanguageDetector.IsCjkIdeograph(ch) || LanguageDetector.IsKana(ch) || char.IsLetterOrDigit(ch))
+                lettersAndCjk++;
+            else if (!IsCommonPunctuation(ch))
+                noise++;
+        }
+
+        if (lettersAndCjk == 0)
+            return true;
+
+        return lettersAndCjk <= 2 && noise >= lettersAndCjk;
+    }
+
+    internal static string SelectBestAutoCandidate(string firstText, string? firstTag, string secondText, string? secondTag)
+    {
+        bool firstEmpty = string.IsNullOrWhiteSpace(firstText);
+        bool secondEmpty = string.IsNullOrWhiteSpace(secondText);
+        if (firstEmpty && secondEmpty)
+            return string.Empty;
+        if (firstEmpty)
+            return secondText;
+        if (secondEmpty)
+            return firstText;
+
+        bool firstIsCjk = IsCjkLanguageTag(firstTag);
+        bool secondIsCjk = IsCjkLanguageTag(secondTag);
+        if (firstIsCjk != secondIsCjk)
+        {
+            string cjkText = firstIsCjk ? firstText : secondText;
+            string latinText = firstIsCjk ? secondText : firstText;
+            var (cjkCount, latinCount, _, _) = CountScriptStats(cjkText);
+
+            // Preserve mixed CJK + English when CJK engine output has genuine CJK runs
+            if (HasContiguousCjkRun(cjkText, 2) || (cjkCount >= 2 && cjkCount * 2 >= latinCount))
+                return cjkText;
+
+            // Otherwise prefer native Latin engine unless CJK engine clearly beat it
+            double cjkScore = ScoreOcrText(cjkText);
+            double latinScore = ScoreOcrText(latinText) + 1.5;
+            return latinScore >= cjkScore ? latinText : cjkText;
+        }
+
+        return ScoreOcrText(secondText) > ScoreOcrText(firstText) ? secondText : firstText;
+    }
+
+    internal static double ScoreOcrText(string text)
+    {
+        if (string.IsNullOrWhiteSpace(text))
+            return 0;
+
+        var (cjkCount, latinCount, digitCount, noiseCount) = CountScriptStats(text);
+        int letterRunBonus = 0;
+        int currentRun = 0;
+        int wordCount = 0;
+        bool inWord = false;
+
+        foreach (char ch in text)
+        {
+            if (ch is (>= 'A' and <= 'Z') or (>= 'a' and <= 'z') || LanguageDetector.IsCjkIdeograph(ch) || LanguageDetector.IsKana(ch))
             {
-                result = RecognizeBytesWithTag(bgraBytes, width, height, myTag, ct);
-                if (!string.IsNullOrWhiteSpace(result))
-                    return result;
+                currentRun++;
+                if (!inWord)
+                {
+                    inWord = true;
+                    wordCount++;
+                }
             }
+            else
+            {
+                if (currentRun >= 2)
+                    letterRunBonus += Math.Min(currentRun, 12);
+                currentRun = 0;
+                inWord = false;
+            }
+        }
+        if (currentRun >= 2)
+            letterRunBonus += Math.Min(currentRun, 12);
 
-            return RecognizeBytesWithTag(bgraBytes, width, height, available[0].LanguageTag, ct);
-        }, ct);
+        return cjkCount * 1.4 + latinCount * 1.0 + digitCount * 0.4 + letterRunBonus * 0.35 + wordCount * 0.5 - noiseCount * 1.8;
+    }
+
+    internal static bool HasContiguousCjkRun(string text, int minRunLength)
+    {
+        if (string.IsNullOrEmpty(text) || minRunLength <= 0)
+            return false;
+
+        int run = 0;
+        foreach (char ch in text)
+        {
+            if (LanguageDetector.IsCjkIdeograph(ch) || LanguageDetector.IsKana(ch))
+            {
+                run++;
+                if (run >= minRunLength)
+                    return true;
+            }
+            else
+            {
+                run = 0;
+            }
+        }
+        return false;
+    }
+
+    private static (int CjkCount, int LatinCount, int DigitCount, int NoiseCount) CountScriptStats(string text)
+    {
+        int cjk = 0, latin = 0, digits = 0, noise = 0;
+        foreach (char ch in text)
+        {
+            if (char.IsWhiteSpace(ch))
+                continue;
+            if (LanguageDetector.IsCjkIdeograph(ch) || LanguageDetector.IsKana(ch))
+                cjk++;
+            else if (ch is (>= 'A' and <= 'Z') or (>= 'a' and <= 'z') || (ch is >= '\u00C0' and <= '\u024F'))
+                latin++;
+            else if (char.IsDigit(ch))
+                digits++;
+            else if (!IsCommonPunctuation(ch))
+                noise++;
+        }
+        return (cjk, latin, digits, noise);
+    }
+
+    private static bool IsCommonPunctuation(char ch) =>
+        ch is '.' or ',' or '!' or '?' or ':' or ';' or '-' or '–' or '—' or '\'' or '"' or '`' or '(' or ')' or '[' or ']' or '{' or '}' or '/' or '\\' or '&' or '+' or '=' or '%' or '@' or '#' or '$'
+           or '。' or '，' or '！' or '？' or '：' or '；' or '、' or '“' or '”' or '‘' or '’' or '（' or '）' or '【' or '】' or '《' or '》' or '「' or '」' or '『' or '』' or '・';
+
+    private static bool IsCjkLanguageTag(string? tag) =>
+        !string.IsNullOrWhiteSpace(tag) &&
+        (tag.StartsWith("zh", StringComparison.OrdinalIgnoreCase) ||
+         tag.StartsWith("ja", StringComparison.OrdinalIgnoreCase));
+
+    private static bool ContainsKana(string text)
+    {
+        foreach (char ch in text)
+        {
+            if (LanguageDetector.IsKana(ch))
+                return true;
+        }
+        return false;
     }
 
     internal static string? FindMatchingInstalledTag(LanguageCode lang, IReadOnlyList<OcrLanguageOption> available)
@@ -293,31 +526,32 @@ internal sealed partial class WindowsOcrService
                 continue;
 
             string compacted = CjkInnerSpaceRegex().Replace(raw.Trim(), string.Empty);
-            if (compacted.Length > 0)
+            if (compacted.Length == 0)
+                continue;
+
+            // Rejoin hyphenated line-wrapped Latin words (e.g. "transla-" + "tion" -> "translation")
+            if (cleaned.Count > 0 && ShouldJoinHyphenatedWrap(cleaned[^1], compacted))
+            {
+                cleaned[^1] = cleaned[^1][..^1] + compacted;
+            }
+            else
+            {
                 cleaned.Add(compacted);
+            }
         }
 
         return string.Join("\n", cleaned);
     }
 
-    private static bool ContainsCjkOrKana(string text)
+    private static bool ShouldJoinHyphenatedWrap(string prevLine, string curLine)
     {
-        foreach (char ch in text)
-        {
-            if (LanguageDetector.IsCjkIdeograph(ch) || LanguageDetector.IsKana(ch))
-                return true;
-        }
-        return false;
-    }
-
-    private static bool ContainsLatinLetters(string text)
-    {
-        foreach (char ch in text)
-        {
-            if (ch is (>= 'A' and <= 'Z') or (>= 'a' and <= 'z'))
-                return true;
-        }
-        return false;
+        if (prevLine.Length < 2 || curLine.Length < 1)
+            return false;
+        if (prevLine[^1] != '-')
+            return false;
+        if (prevLine[^2] is not ((>= 'A' and <= 'Z') or (>= 'a' and <= 'z')))
+            return false;
+        return curLine[0] is >= 'a' and <= 'z';
     }
 
     private static IReadOnlyList<OcrLanguageOption> QueryAvailableLanguagesOnMta()

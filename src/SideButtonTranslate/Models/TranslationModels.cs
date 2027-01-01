@@ -71,4 +71,17 @@ public sealed record TranslationUpdate(
     string? Headword,
     string? Phonetic,
     string BodyText,
-    string? BadgeText = null);
+    string? BadgeText = null,
+    string? SourceText = null,
+    bool IsSynonyms = false);
+
+public sealed record PinnedTranslationData(
+    string SourceText,
+    string TranslatedText,
+    bool IsDictionary,
+    string? Headword,
+    string? Phonetic,
+    double InitialLeft,
+    double InitialTop,
+    double FontSize,
+    bool IsSynonyms = false);

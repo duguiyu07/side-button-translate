@@ -20,9 +20,17 @@ public partial class FloatingPopupWindow : Window
     private bool _isCopyConfirmed;
     private bool _isErrorForeground;
     private string _copyableText = string.Empty;
+    private string _sourceText = string.Empty;
+    private string _translatedText = string.Empty;
+    private bool _isDictionary;
+    private bool _isSynonyms;
+    private string? _headword;
+    private string? _phonetic;
+    private bool _isError;
+    private double _currentFontSize = 12.0;
 
     public event Action? RetryRequested;
-    public event Action? SettingsRequested;
+    internal event Action<PinnedTranslationData>? PinRequested;
 
     public FloatingPopupWindow()
     {
@@ -47,9 +55,15 @@ public partial class FloatingPopupWindow : Window
     public void ApplyFontSize(double fontSize)
     {
         double clamped = Math.Clamp(fontSize, 11.0, 18.0);
+        _currentFontSize = clamped;
         ResultTextBox.FontSize = clamped;
+        ResultRichTextBox.FontSize = clamped;
         LoadingBlock.FontSize = clamped;
         DictHeaderBlock.FontSize = clamped;
+        if (ResultRichTextBox.Visibility == Visibility.Visible && !string.IsNullOrEmpty(_translatedText))
+        {
+            ApplyRichDocument(_translatedText, clamped, _isSynonyms, _isError);
+        }
     }
 
     internal void ShowLoadingAt(CapturedSelection selection, double fontSize)
@@ -60,9 +74,18 @@ public partial class FloatingPopupWindow : Window
         DictHeaderBlock.Visibility = Visibility.Collapsed;
         ResultTextBox.Visibility = Visibility.Collapsed;
         ResultTextBox.Text = string.Empty;
+        ResultRichTextBox.Visibility = Visibility.Collapsed;
         SetResultForeground(isError: false);
         LoadingBlock.Visibility = Visibility.Visible;
         _copyableText = string.Empty;
+        _sourceText = selection.HasText ? selection.Text.Trim() : string.Empty;
+        _translatedText = string.Empty;
+        _isDictionary = false;
+        _isSynonyms = false;
+        _headword = null;
+        _phonetic = null;
+        _isError = false;
+        PinButton.IsEnabled = false;
         ContentScrollViewer.ScrollToTop();
 
         var (workAreaPhys, dpiX, dpiY) = Win32Methods.GetMonitorInfoForPoint(
@@ -89,9 +112,9 @@ public partial class FloatingPopupWindow : Window
             workAreaPhys.Height / scaleY);
 
         // Measure initial compact size
-        PopupRootBorder.Measure(new Size(340, 210));
-        double estW = Math.Clamp(PopupRootBorder.DesiredSize.Width, 200, 340);
-        double estH = Math.Clamp(PopupRootBorder.DesiredSize.Height, 86, 210);
+        PopupRootBorder.Measure(new Size(380, 260));
+        double estW = Math.Clamp(PopupRootBorder.DesiredSize.Width, 200, 380);
+        double estH = Math.Clamp(PopupRootBorder.DesiredSize.Height, 86, 260);
 
         var placement = PopupPositioner.CalculatePlacement(
             selectionDip,
@@ -113,31 +136,59 @@ public partial class FloatingPopupWindow : Window
 
     internal void ApplyUpdate(TranslationUpdate update)
     {
+        if (!string.IsNullOrWhiteSpace(update.SourceText))
+            _sourceText = update.SourceText;
+
         if (update.IsStreaming && string.IsNullOrEmpty(update.BodyText))
         {
             DictHeaderBlock.Visibility = Visibility.Collapsed;
             ResultTextBox.Visibility = Visibility.Collapsed;
+            ResultRichTextBox.Visibility = Visibility.Collapsed;
             LoadingBlock.Visibility = Visibility.Visible;
+            _translatedText = string.Empty;
+            _isDictionary = false;
+            _isSynonyms = false;
+            _headword = null;
+            _phonetic = null;
+            _isError = false;
+            PinButton.IsEnabled = false;
             return;
         }
 
         LoadingBlock.Visibility = Visibility.Collapsed;
-        ResultTextBox.Visibility = Visibility.Visible;
 
         if (update.IsError)
         {
             DictHeaderBlock.Visibility = Visibility.Collapsed;
+            ResultRichTextBox.Visibility = Visibility.Collapsed;
+            ResultTextBox.Visibility = Visibility.Visible;
             SetResultForeground(isError: true);
             ResultTextBox.Text = update.BodyText;
             _copyableText = update.BodyText;
+            _translatedText = string.Empty;
+            _isDictionary = false;
+            _isSynonyms = false;
+            _headword = null;
+            _phonetic = null;
+            _isError = true;
+            PinButton.IsEnabled = false;
             return;
         }
 
         SetResultForeground(isError: false);
+        _isError = false;
+        _translatedText = update.BodyText;
+        _isDictionary = update.IsDictionary;
+        _isSynonyms = update.IsSynonyms;
+        _headword = update.Headword;
+        _phonetic = update.Phonetic;
+        PinButton.IsEnabled = !string.IsNullOrWhiteSpace(update.BodyText);
 
         if (update.IsDictionary && !string.IsNullOrWhiteSpace(update.Headword))
         {
             DictHeaderBlock.Visibility = Visibility.Visible;
+            ResultRichTextBox.Visibility = Visibility.Collapsed;
+            ResultTextBox.Visibility = Visibility.Visible;
             HeadwordRun.Text = update.Headword;
             PhoneticRun.Text = update.Phonetic ?? string.Empty;
             ResultTextBox.Text = update.BodyText;
@@ -145,9 +196,19 @@ public partial class FloatingPopupWindow : Window
                 ? $"{update.Headword}\n{update.BodyText}"
                 : $"{update.Headword} {update.Phonetic}\n{update.BodyText}";
         }
+        else if (update.IsSynonyms || MarkdownParser.HasRichFormatting(update.BodyText))
+        {
+            DictHeaderBlock.Visibility = Visibility.Collapsed;
+            ResultTextBox.Visibility = Visibility.Collapsed;
+            ResultRichTextBox.Visibility = Visibility.Visible;
+            ApplyRichDocument(update.BodyText, _currentFontSize, update.IsSynonyms, isError: false);
+            _copyableText = update.BodyText;
+        }
         else
         {
             DictHeaderBlock.Visibility = Visibility.Collapsed;
+            ResultRichTextBox.Visibility = Visibility.Collapsed;
+            ResultTextBox.Visibility = Visibility.Visible;
             ResultTextBox.Text = update.BodyText;
             _copyableText = update.BodyText;
         }
@@ -177,6 +238,16 @@ public partial class FloatingPopupWindow : Window
         {
             return false;
         }
+    }
+
+    private void ApplyRichDocument(string text, double fontSize, bool isSynonyms, bool isError)
+    {
+        var doc = RichDocumentBuilder.BuildDocument(text, fontSize, isSynonyms, isError);
+        double ppd = VisualTreeHelper.GetDpi(this).PixelsPerDip;
+        // PopupRootBorder MinWidth=200, MaxWidth=380; right column + divider = 33; ScrollViewer horizontal padding + border = 18
+        double idealW = RichDocumentBuilder.EstimateIdealWidth(doc, minContentWidth: 149, maxContentWidth: 329, pixelsPerDip: ppd);
+        ResultRichTextBox.Width = idealW;
+        ResultRichTextBox.Document = doc;
     }
 
     private void SetResultForeground(bool isError)
@@ -243,9 +314,23 @@ public partial class FloatingPopupWindow : Window
         RetryRequested?.Invoke();
     }
 
-    private void SettingsButton_Click(object sender, RoutedEventArgs e)
+    private void PinButton_Click(object sender, RoutedEventArgs e)
     {
+        if (_isError || string.IsNullOrWhiteSpace(_translatedText))
+            return;
+
+        var data = new PinnedTranslationData(
+            SourceText: _sourceText,
+            TranslatedText: _translatedText,
+            IsDictionary: _isDictionary,
+            Headword: _headword,
+            Phonetic: _phonetic,
+            InitialLeft: Left,
+            InitialTop: Top,
+            FontSize: _currentFontSize,
+            IsSynonyms: _isSynonyms);
+
         HidePopup();
-        SettingsRequested?.Invoke();
+        PinRequested?.Invoke(data);
     }
 }

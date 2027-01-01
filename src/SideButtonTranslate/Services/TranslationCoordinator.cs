@@ -175,6 +175,7 @@ internal sealed class TranslationCoordinator : IDisposable
     private CancellationTokenSource? _activeCts;
     private TranslationPlan? _lastPlan;
     private bool _lastWasDictionary;
+    private bool _lastWasOcr;
 
     public event Action<CapturedSelection, TranslationPlan>? PopupOpenRequested;
     public event Action<TranslationUpdate>? UpdatePublished;
@@ -222,10 +223,11 @@ internal sealed class TranslationCoordinator : IDisposable
             var plan = _languageDetector.PlanQuery(selection.Text, settings.MyLanguage, settings.SecondLanguage);
             _lastPlan = plan;
             _lastWasDictionary = false;
+            _lastWasOcr = false;
 
             await RequestPopupOpenAsync(requestId, selection, plan, ct).ConfigureAwait(false);
 
-            await ExecutePlanAsync(requestId, plan, settings, bypassCache: false, escalateToLlm: false, ct).ConfigureAwait(false);
+            await ExecutePlanAsync(requestId, plan, settings, bypassCache: false, escalateToLlm: false, isFromOcr: false, ct).ConfigureAwait(false);
         }
         catch (OperationCanceledException)
         {
@@ -263,10 +265,11 @@ internal sealed class TranslationCoordinator : IDisposable
             var plan = _languageDetector.PlanQuery(selection.Text, settings.MyLanguage, settings.SecondLanguage);
             _lastPlan = plan;
             _lastWasDictionary = false;
+            _lastWasOcr = false;
 
             await RequestPopupOpenAsync(requestId, selection, plan, ct).ConfigureAwait(false);
 
-            await ExecutePlanAsync(requestId, plan, settings, bypassCache: false, escalateToLlm: false, ct).ConfigureAwait(false);
+            await ExecutePlanAsync(requestId, plan, settings, bypassCache: false, escalateToLlm: false, isFromOcr: false, ct).ConfigureAwait(false);
         }
         catch (OperationCanceledException)
         {
@@ -336,8 +339,9 @@ internal sealed class TranslationCoordinator : IDisposable
             var plan = _languageDetector.PlanQuery(ocrText, settings.MyLanguage, settings.SecondLanguage);
             _lastPlan = plan;
             _lastWasDictionary = false;
+            _lastWasOcr = true;
 
-            await ExecutePlanAsync(requestId, plan, settings, bypassCache: false, escalateToLlm: false, ct).ConfigureAwait(false);
+            await ExecutePlanAsync(requestId, plan, settings, bypassCache: false, escalateToLlm: false, isFromOcr: true, ct).ConfigureAwait(false);
         }
         catch (OperationCanceledException)
         {
@@ -364,12 +368,13 @@ internal sealed class TranslationCoordinator : IDisposable
         var plan = _lastPlan;
         var settings = _settingsService.Current;
         bool escalate = _lastWasDictionary;
+        bool isFromOcr = _lastWasOcr;
 
-        PublishImmediate(requestId, new TranslationUpdate(true, false, false, null, null, string.Empty));
+        PublishImmediate(requestId, new TranslationUpdate(true, false, false, null, null, string.Empty, SourceText: plan.SourceText));
 
         try
         {
-            await ExecutePlanAsync(requestId, plan, settings, bypassCache: true, escalateToLlm: escalate, ct).ConfigureAwait(false);
+            await ExecutePlanAsync(requestId, plan, settings, bypassCache: true, escalateToLlm: escalate, isFromOcr: isFromOcr, ct).ConfigureAwait(false);
         }
         catch (OperationCanceledException)
         {
@@ -464,6 +469,7 @@ internal sealed class TranslationCoordinator : IDisposable
         AppSettings settings,
         bool bypassCache,
         bool escalateToLlm,
+        bool isFromOcr,
         CancellationToken ct)
     {
         if (plan.Mode == QueryMode.SecondLanguageWordDict && !escalateToLlm)
@@ -487,32 +493,35 @@ internal sealed class TranslationCoordinator : IDisposable
                     Headword: dictHit.Headword,
                     Phonetic: dictHit.Phonetic,
                     BodyText: dictHit.Definition,
-                    BadgeText: dictHit.SourceName));
+                    BadgeText: dictHit.SourceName,
+                    SourceText: plan.SourceText));
                 return;
             }
         }
 
-        string cacheKey = $"{plan.Mode}:{plan.DetectedLanguage}->{plan.TargetLanguage}:{plan.SourceText}";
-        if (!bypassCache && plan.Mode == QueryMode.MyLanguageWordSynonyms && _llmCache.TryGetValue(cacheKey, out string? cachedSynonyms))
+        bool isSynonyms = plan.Mode == QueryMode.MyLanguageWordSynonyms;
+        string cacheKey = $"v2:{plan.Mode}:{plan.DetectedLanguage}->{plan.TargetLanguage}:{plan.SourceText}";
+        if (!bypassCache && isSynonyms && _llmCache.TryGetValue(cacheKey, out string? cachedSynonyms))
         {
             _lastWasDictionary = false;
-            PublishImmediate(requestId, new TranslationUpdate(false, false, false, null, null, cachedSynonyms));
+            PublishImmediate(requestId, new TranslationUpdate(false, false, false, null, null, cachedSynonyms, SourceText: plan.SourceText, IsSynonyms: true));
             return;
         }
 
         string finalText = await _llmService.StreamTranslateAsync(
             plan,
             settings,
-            partial => PublishThrottled(requestId, new TranslationUpdate(true, false, false, null, null, partial)),
+            partial => PublishThrottled(requestId, new TranslationUpdate(true, false, false, null, null, partial, SourceText: plan.SourceText, IsSynonyms: isSynonyms)),
             forceDetailedDictionary: escalateToLlm,
-            ct).ConfigureAwait(false);
+            ct,
+            isFromOcr: isFromOcr).ConfigureAwait(false);
 
         ct.ThrowIfCancellationRequested();
 
         _lastWasDictionary = false;
-        PublishImmediate(requestId, new TranslationUpdate(false, false, false, null, null, finalText));
+        PublishImmediate(requestId, new TranslationUpdate(false, false, false, null, null, finalText, SourceText: plan.SourceText, IsSynonyms: isSynonyms));
 
-        if (plan.Mode == QueryMode.MyLanguageWordSynonyms)
+        if (isSynonyms)
         {
             _llmCache[cacheKey] = finalText;
             PersistLlmCacheAsync();

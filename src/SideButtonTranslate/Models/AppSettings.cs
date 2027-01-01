@@ -90,6 +90,7 @@ public sealed class AppSettings
     public bool EnableDragOcr { get; set; } = false;
     public DragOcrSensitivity DragOcrSensitivity { get; set; } = DragOcrSensitivity.Medium;
     public string OcrLanguageTag { get; set; } = "auto";
+    public bool EnableOcrAiCorrection { get; set; } = true;
 
     public AppSettings Clone() => new()
     {
@@ -116,6 +117,7 @@ public sealed class AppSettings
         HotkeyKey = HotkeyKey,
         EnableDragOcr = EnableDragOcr,
         DragOcrSensitivity = Enum.IsDefined(DragOcrSensitivity) ? DragOcrSensitivity : DragOcrSensitivity.Medium,
-        OcrLanguageTag = string.IsNullOrWhiteSpace(OcrLanguageTag) ? "auto" : OcrLanguageTag
+        OcrLanguageTag = string.IsNullOrWhiteSpace(OcrLanguageTag) ? "auto" : OcrLanguageTag,
+        EnableOcrAiCorrection = EnableOcrAiCorrection
     };
 }

@@ -149,7 +149,14 @@ internal static class LocalizationService
         "Str_BlacklistRunningPlaceholder",
         "Str_BlacklistRefreshTip",
         "Str_BlacklistRemoveTip",
-        "Str_BlacklistEmpty"
+        "Str_BlacklistEmpty",
+        "Str_PinTip",
+        "Str_PinOriginalLabel",
+        "Str_PinTranslatedLabel",
+        "Str_PinOpacityTip",
+        "Str_PinCloseTip",
+        "Str_TrayCloseAllPinnedFmt",
+        "Str_OcrAiCorrection"
     ];
 
     public static string Get(string key)
@@ -351,7 +358,14 @@ internal static class LocalizationService
             ["Str_BlacklistRunningPlaceholder"] = "选择正在运行的应用...",
             ["Str_BlacklistRefreshTip"] = "刷新应用列表",
             ["Str_BlacklistRemoveTip"] = "移除进程",
-            ["Str_BlacklistEmpty"] = "暂无自定义排除应用"
+            ["Str_BlacklistEmpty"] = "暂无自定义排除应用",
+            ["Str_PinTip"] = "钉在屏幕上",
+            ["Str_PinOriginalLabel"] = "原文",
+            ["Str_PinTranslatedLabel"] = "译文",
+            ["Str_PinOpacityTip"] = "调节透明度（Ctrl+滚轮）",
+            ["Str_PinCloseTip"] = "关闭",
+            ["Str_TrayCloseAllPinnedFmt"] = "关闭所有已钉窗口 ({0})",
+            ["Str_OcrAiCorrection"] = "OCR 智能纠错（AI）"
         },
 
         [LanguageCode.ZhHant] = new()
@@ -494,7 +508,14 @@ internal static class LocalizationService
             ["Str_BlacklistRunningPlaceholder"] = "選擇執行中的應用程式...",
             ["Str_BlacklistRefreshTip"] = "重新整理清單",
             ["Str_BlacklistRemoveTip"] = "移除程序",
-            ["Str_BlacklistEmpty"] = "尚無自訂排除應用程式"
+            ["Str_BlacklistEmpty"] = "尚無自訂排除應用程式",
+            ["Str_PinTip"] = "釘在螢幕上",
+            ["Str_PinOriginalLabel"] = "原文",
+            ["Str_PinTranslatedLabel"] = "譯文",
+            ["Str_PinOpacityTip"] = "調整透明度（Ctrl+滾輪）",
+            ["Str_PinCloseTip"] = "關閉",
+            ["Str_TrayCloseAllPinnedFmt"] = "關閉所有已釘視窗 ({0})",
+            ["Str_OcrAiCorrection"] = "OCR 智慧糾錯（AI）"
         },
 
         [LanguageCode.En] = new()
@@ -637,7 +658,14 @@ internal static class LocalizationService
             ["Str_BlacklistRunningPlaceholder"] = "Select a running app...",
             ["Str_BlacklistRefreshTip"] = "Refresh running apps",
             ["Str_BlacklistRemoveTip"] = "Remove process",
-            ["Str_BlacklistEmpty"] = "No custom excluded apps"
+            ["Str_BlacklistEmpty"] = "No custom excluded apps",
+            ["Str_PinTip"] = "Pin to screen",
+            ["Str_PinOriginalLabel"] = "Original",
+            ["Str_PinTranslatedLabel"] = "Translation",
+            ["Str_PinOpacityTip"] = "Opacity (Ctrl+Scroll)",
+            ["Str_PinCloseTip"] = "Close",
+            ["Str_TrayCloseAllPinnedFmt"] = "Close All Pinned ({0})",
+            ["Str_OcrAiCorrection"] = "AI OCR error correction"
         },
 
         [LanguageCode.Ja] = new()
@@ -780,7 +808,14 @@ internal static class LocalizationService
             ["Str_BlacklistRunningPlaceholder"] = "実行中のアプリを選択...",
             ["Str_BlacklistRefreshTip"] = "一覧を更新",
             ["Str_BlacklistRemoveTip"] = "削除",
-            ["Str_BlacklistEmpty"] = "除外アプリはありません"
+            ["Str_BlacklistEmpty"] = "除外アプリはありません",
+            ["Str_PinTip"] = "画面にピン留め",
+            ["Str_PinOriginalLabel"] = "原文",
+            ["Str_PinTranslatedLabel"] = "訳文",
+            ["Str_PinOpacityTip"] = "透明度（Ctrl+ホイール）",
+            ["Str_PinCloseTip"] = "閉じる",
+            ["Str_TrayCloseAllPinnedFmt"] = "ピン留めをすべて閉じる ({0})",
+            ["Str_OcrAiCorrection"] = "OCR AI 自動補正"
         },
 
         [LanguageCode.Es] = new()
@@ -923,7 +958,14 @@ internal static class LocalizationService
             ["Str_BlacklistRunningPlaceholder"] = "Seleccionar app en ejecución...",
             ["Str_BlacklistRefreshTip"] = "Actualizar lista",
             ["Str_BlacklistRemoveTip"] = "Eliminar proceso",
-            ["Str_BlacklistEmpty"] = "Sin apps excluidas"
+            ["Str_BlacklistEmpty"] = "Sin apps excluidas",
+            ["Str_PinTip"] = "Fijar en pantalla",
+            ["Str_PinOriginalLabel"] = "Original",
+            ["Str_PinTranslatedLabel"] = "Traducción",
+            ["Str_PinOpacityTip"] = "Opacidad (Ctrl+Rueda)",
+            ["Str_PinCloseTip"] = "Cerrar",
+            ["Str_TrayCloseAllPinnedFmt"] = "Cerrar todas las fijadas ({0})",
+            ["Str_OcrAiCorrection"] = "Corrección OCR con IA"
         },
 
         [LanguageCode.Fr] = new()
@@ -1066,7 +1108,14 @@ internal static class LocalizationService
             ["Str_BlacklistRunningPlaceholder"] = "Choisir une app active...",
             ["Str_BlacklistRefreshTip"] = "Actualiser la liste",
             ["Str_BlacklistRemoveTip"] = "Retirer le processus",
-            ["Str_BlacklistEmpty"] = "Aucune app exclue"
+            ["Str_BlacklistEmpty"] = "Aucune app exclue",
+            ["Str_PinTip"] = "Épingler à l'écran",
+            ["Str_PinOriginalLabel"] = "Original",
+            ["Str_PinTranslatedLabel"] = "Traduction",
+            ["Str_PinOpacityTip"] = "Opacité (Ctrl+Molette)",
+            ["Str_PinCloseTip"] = "Fermer",
+            ["Str_TrayCloseAllPinnedFmt"] = "Fermer toutes les épingles ({0})",
+            ["Str_OcrAiCorrection"] = "Correction OCR par IA"
         },
 
         [LanguageCode.De] = new()
@@ -1209,7 +1258,14 @@ internal static class LocalizationService
             ["Str_BlacklistRunningPlaceholder"] = "Laufende App wählen...",
             ["Str_BlacklistRefreshTip"] = "Liste aktualisieren",
             ["Str_BlacklistRemoveTip"] = "Prozess entfernen",
-            ["Str_BlacklistEmpty"] = "Keine eigenen Ausschlüsse"
+            ["Str_BlacklistEmpty"] = "Keine eigenen Ausschlüsse",
+            ["Str_PinTip"] = "An Bildschirm anheften",
+            ["Str_PinOriginalLabel"] = "Original",
+            ["Str_PinTranslatedLabel"] = "Übersetzung",
+            ["Str_PinOpacityTip"] = "Deckkraft (Strg+Rad)",
+            ["Str_PinCloseTip"] = "Schließen",
+            ["Str_TrayCloseAllPinnedFmt"] = "Alle Angehefteten schließen ({0})",
+            ["Str_OcrAiCorrection"] = "KI-OCR-Korrektur"
         }
     };
 }

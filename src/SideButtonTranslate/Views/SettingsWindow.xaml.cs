@@ -295,6 +295,7 @@ public partial class SettingsWindow : Window
             OcrLanguageCombo.SelectedValue = string.IsNullOrWhiteSpace(s.OcrLanguageTag) ? "auto" : s.OcrLanguageTag;
             if (OcrLanguageCombo.SelectedValue is null)
                 OcrLanguageCombo.SelectedValue = "auto";
+            OcrAiCorrectionCheck.IsChecked = s.EnableOcrAiCorrection;
             UpdateOcrSubOptionsVisibility();
 
             EnableHotkeyCheck.IsChecked = s.EnableHotkey;
@@ -800,7 +801,8 @@ public partial class SettingsWindow : Window
             DragOcrSensitivity = DragOcrSensitivityCombo.SelectedValue is DragOcrSensitivity sens
                 ? sens
                 : DragOcrSensitivity.Medium,
-            OcrLanguageTag = OcrLanguageCombo.SelectedValue as string ?? "auto"
+            OcrLanguageTag = OcrLanguageCombo.SelectedValue as string ?? "auto",
+            EnableOcrAiCorrection = OcrAiCorrectionCheck.IsChecked == true
         };
     }
 
@@ -1146,6 +1148,8 @@ public partial class SettingsWindow : Window
             DragOcrSensitivityCombo.IsEnabled = enabled;
         if (OcrLanguageCombo is not null)
             OcrLanguageCombo.IsEnabled = enabled;
+        if (OcrAiCorrectionCheck is not null)
+            OcrAiCorrectionCheck.IsEnabled = enabled;
     }
 
     private void EnableHotkeyCheck_Changed(object sender, RoutedEventArgs e)

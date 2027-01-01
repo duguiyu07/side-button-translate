@@ -97,6 +97,9 @@
                             <Trigger Property="IsPressed" Value="True">
                                 <Setter TargetName="BtnBorder" Property="Background" Value="{DynamicResource PressedSurfaceBrush}"/>
                             </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter Property="Opacity" Value="0.35"/>
+                            </Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
                 </Setter.Value>
@@ -111,9 +114,9 @@
                 BorderBrush="{DynamicResource BorderBrushColor}"
                 Background="{DynamicResource PopupBackgroundBrush}"
                 MinWidth="200"
-                MaxWidth="340"
+                MaxWidth="380"
                 MinHeight="86"
-                MaxHeight="210">
+                MaxHeight="260">
             <Border.Effect>
                 <DropShadowEffect BlurRadius="14" ShadowDepth="2" Opacity="0.28" Color="#000000"/>
             </Border.Effect>
@@ -164,13 +167,30 @@
                                  HorizontalScrollBarVisibility="Disabled"
                                  FontFamily="Segoe UI, Microsoft YaHei UI"
                                  PreviewMouseWheel="ResultTextBox_PreviewMouseWheel"/>
+
+                        <RichTextBox x:Name="ResultRichTextBox"
+                                     Visibility="Collapsed"
+                                     HorizontalAlignment="Left"
+                                     IsReadOnly="True"
+                                     IsDocumentEnabled="True"
+                                     IsUndoEnabled="False"
+                                     BorderThickness="0"
+                                     Background="Transparent"
+                                     Foreground="{DynamicResource PrimaryTextBrush}"
+                                     SelectionBrush="{DynamicResource AccentBrush}"
+                                     Padding="0"
+                                     Margin="0"
+                                     VerticalScrollBarVisibility="Disabled"
+                                     HorizontalScrollBarVisibility="Disabled"
+                                     FontFamily="Segoe UI, Microsoft YaHei UI"
+                                     PreviewMouseWheel="ResultTextBox_PreviewMouseWheel"/>
                     </StackPanel>
                 </ScrollViewer>
 
                 <!-- Vertical divider -->
                 <Border Grid.Column="1" Background="{DynamicResource DividerBrush}"/>
 
-                <!-- Right column: icon buttons (Copy, Retry, Settings) -->
+                <!-- Right column: icon buttons (Copy, Retry, Pin) -->
                 <StackPanel Grid.Column="2"
                             VerticalAlignment="Center"
                             HorizontalAlignment="Center"
@@ -196,14 +216,19 @@
                               Data="{StaticResource RetryIcon}"/>
                     </Button>
 
-                    <Button x:Name="SettingsButton"
+                    <Button x:Name="PinButton"
                             Style="{StaticResource PopupIconButton}"
-                            ToolTip="{DynamicResource Str_SettingsTip}"
-                            Click="SettingsButton_Click">
-                        <Path Width="13" Height="13"
+                            ToolTip="{DynamicResource Str_PinTip}"
+                            IsEnabled="False"
+                            Click="PinButton_Click">
+                        <Path Width="13.5" Height="13.5"
                               Stretch="Uniform"
-                              Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
-                              Data="{StaticResource SettingsIcon}"/>
+                              Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
+                              StrokeThickness="1.35"
+                              StrokeStartLineCap="Round"
+                              StrokeEndLineCap="Round"
+                              StrokeLineJoin="Round"
+                              Data="{StaticResource PinIcon}"/>
                     </Button>
                 </StackPanel>
             </Grid>

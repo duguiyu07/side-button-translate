@@ -1221,6 +1221,19 @@
                                                   DisplayMemberPath="DisplayName"
                                                   SelectedValuePath="Tag"/>
                                     </Grid>
+
+                                    <Border Style="{StaticResource RowDivider}"/>
+
+                                    <Grid MinHeight="40" Margin="14,6">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock Grid.Column="0" Style="{StaticResource RowLabel}" Text="{DynamicResource Str_OcrAiCorrection}"/>
+                                        <CheckBox x:Name="OcrAiCorrectionCheck"
+                                                  Grid.Column="1"
+                                                  Style="{StaticResource MacToggleSwitch}"/>
+                                    </Grid>
                                 </StackPanel>
                             </StackPanel>
                         </Border>

@@ -9,6 +9,7 @@ using System.Windows;
 using SideButtonTranslate.Models;
 using SideButtonTranslate.Native;
 using SideButtonTranslate.Services;
+using SideButtonTranslate.Views;
 using Drawing = System.Drawing;
 using Drawing2D = System.Drawing.Drawing2D;
 using Imaging = System.Drawing.Imaging;
@@ -60,7 +61,11 @@ internal static class Program
             ("HotkeyBindingTests.ValidationFormattingAndSettingsClone", TestHotkeyBinding),
             ("SideButtonGestureTests.ClickDragThresholdAndCancel", TestSideButtonGestureTracker),
             ("WindowsOcrTests.CjkNormalizationAndLiveBitmapRecognition", TestWindowsOcr),
-            ("TranslationStreamOrderingTests.OrderingAndCancellation", TestTranslationStreamOrdering)
+            ("TranslationStreamOrderingTests.OrderingAndCancellation", TestTranslationStreamOrdering),
+            ("PinnedTranslationTests.OpacityBoundsOriginalFormatAndSourceText", TestPinnedTranslationHelpers),
+            ("LatexMathParserTests.ParseFormulasAndEdgeCases", TestLatexMathParser),
+            ("MarkdownAndSynonymParserTests.BlocksInlinesCurrencyAndSynonyms", TestMarkdownAndSynonymParser),
+            ("RichDocumentBuilderTests.FlowDocumentAndMathVisualBuildOnSta", TestRichDocumentBuilderOnSta)
         };
 
         int passed = 0;
@@ -260,8 +265,40 @@ internal static class Program
         var settings = new AppSettings { MyLanguage = LanguageCode.ZhHans, SecondLanguage = LanguageCode.En };
         var synPlan = new TranslationPlan("审查", LanguageCode.ZhHans, LanguageCode.En, QueryMode.MyLanguageWordSynonyms);
         var (sys, usr) = LlmTranslationService.BuildPrompts(synPlan, settings);
-        Assert.True(sys.Contains("- <word>："), "Synonym prompt enforces compact bullet format");
+        Assert.True(sys.Contains("- **<word>**"), "Synonym prompt enforces bold word + tag compact bullet format");
         Assert.Equal("审查", usr, "User prompt preserves source word");
+        Assert.True(!sys.Contains("OCR", StringComparison.OrdinalIgnoreCase), "Non-OCR synonym prompt omits OCR note");
+
+        // Sentence translation preserves Markdown & LaTeX
+        var normSentPlan = new TranslationPlan("Consider $E = mc^2$.", LanguageCode.En, LanguageCode.ZhHans, QueryMode.SentenceLlmTranslation);
+        var (normSentSys, _) = LlmTranslationService.BuildPrompts(normSentPlan, settings);
+        Assert.True(normSentSys.Contains("LaTeX", StringComparison.OrdinalIgnoreCase) && normSentSys.Contains("Markdown", StringComparison.OrdinalIgnoreCase),
+            "Sentence prompt instructs preserving Markdown and LaTeX formulas");
+
+        // AI OCR error correction prompt rules
+        var (synOcrSys, _) = LlmTranslationService.BuildPrompts(synPlan, settings, isFromOcr: true);
+        Assert.True(synOcrSys.Contains("OCR", StringComparison.OrdinalIgnoreCase), "OCR synonym prompt includes OCR correction note");
+
+        var sentPlan = new TranslationPlan("He11o wor1d", LanguageCode.En, LanguageCode.ZhHans, QueryMode.SentenceLlmTranslation);
+        var (sentOcrSys, _) = LlmTranslationService.BuildPrompts(sentPlan, settings, isFromOcr: true);
+        Assert.True(sentOcrSys.Contains("OCR", StringComparison.OrdinalIgnoreCase), "OCR sentence prompt includes OCR correction instruction");
+
+        var dictPlan = new TranslationPlan("scrut1ny", LanguageCode.En, LanguageCode.ZhHans, QueryMode.SecondLanguageWordDict);
+        var (dictOcrSys, _) = LlmTranslationService.BuildPrompts(dictPlan, settings, isFromOcr: true);
+        Assert.True(dictOcrSys.Contains("OCR", StringComparison.OrdinalIgnoreCase), "OCR dict prompt includes OCR correction instruction");
+
+        var noAiSettings = new AppSettings
+        {
+            MyLanguage = LanguageCode.ZhHans,
+            SecondLanguage = LanguageCode.En,
+            EnableOcrAiCorrection = false
+        };
+        var (sentNoOcrSys, _) = LlmTranslationService.BuildPrompts(sentPlan, noAiSettings, isFromOcr: true);
+        Assert.True(!sentNoOcrSys.Contains("OCR", StringComparison.OrdinalIgnoreCase), "Disabled EnableOcrAiCorrection emits standard prompt");
+        var (dictNoOcrSys, _) = LlmTranslationService.BuildPrompts(dictPlan, noAiSettings, isFromOcr: true);
+        Assert.True(!dictNoOcrSys.Contains("OCR", StringComparison.OrdinalIgnoreCase), "Disabled EnableOcrAiCorrection omits OCR note for dict");
+        var (synNoOcrSys, _) = LlmTranslationService.BuildPrompts(synPlan, noAiSettings, isFromOcr: true);
+        Assert.True(!synNoOcrSys.Contains("OCR", StringComparison.OrdinalIgnoreCase), "Disabled EnableOcrAiCorrection omits OCR note for synonym");
     }
 
     private static void TestLocalizationAndDefaults()
@@ -813,6 +850,7 @@ internal static class Program
         var defaults = new AppSettings();
         Assert.Equal(DragOcrSensitivity.Medium, defaults.DragOcrSensitivity, "Default DragOcrSensitivity is Medium");
         Assert.True(!defaults.EnableDragOcr, "Default EnableDragOcr is false");
+        Assert.True(defaults.EnableOcrAiCorrection, "Default EnableOcrAiCorrection is true");
         var clone = original.Clone();
         clone.ExcludedProcesses.Add("vlc");
         Assert.Equal(2, original.ExcludedProcesses.Count, "Clone makes defensive copy of ExcludedProcesses");
@@ -821,8 +859,12 @@ internal static class Program
         Assert.True(clone.EnableDragOcr, "EnableDragOcr cloned");
         Assert.Equal(DragOcrSensitivity.VeryLow, clone.DragOcrSensitivity, "DragOcrSensitivity cloned");
         Assert.Equal("en-US", clone.OcrLanguageTag, "OcrLanguageTag cloned");
+        Assert.True(clone.EnableOcrAiCorrection, "EnableOcrAiCorrection cloned");
         Assert.True(clone.SmartIntercept, "Clone forces SmartIntercept=true");
         Assert.True(clone.UseOfflineDictionary, "Clone forces UseOfflineDictionary=true");
+
+        original.EnableOcrAiCorrection = false;
+        Assert.True(!original.Clone().EnableOcrAiCorrection, "EnableOcrAiCorrection=false preserved by Clone");
 
         string tempSettingsDir = Path.Combine(Path.GetTempPath(), $"sbt_settings_test_{Guid.NewGuid():N}");
         Directory.CreateDirectory(tempSettingsDir);
@@ -830,12 +872,13 @@ internal static class Program
         {
             File.WriteAllText(
                 Path.Combine(tempSettingsDir, "settings.json"),
-                """{"SmartIntercept":false,"UseOfflineDictionary":false,"EnableDragOcr":false}""",
+                """{"SmartIntercept":false,"UseOfflineDictionary":false,"EnableDragOcr":false,"EnableOcrAiCorrection":false}""",
                 Encoding.UTF8);
             var settingsSvc = new SettingsService(tempSettingsDir);
             Assert.True(settingsSvc.Current.SmartIntercept, "Load forces SmartIntercept=true");
             Assert.True(settingsSvc.Current.UseOfflineDictionary, "Load forces UseOfflineDictionary=true");
             Assert.True(!settingsSvc.Current.EnableDragOcr, "Load preserves EnableDragOcr=false");
+            Assert.True(!settingsSvc.Current.EnableOcrAiCorrection, "Load preserves EnableOcrAiCorrection=false");
         }
         finally
         {
@@ -902,14 +945,39 @@ internal static class Program
 
     private static void TestWindowsOcr()
     {
-        // CJK inner space compaction while keeping Latin spaces intact
+        // CJK inner space compaction while keeping Latin spaces intact, plus hyphenated wrap rejoining
         string normalized = WindowsOcrService.NormalizeOcrLines([
             "你 好 世 界",
             "  ",
             "Hello   World",
-            "日 本 語 テ ス ト"
+            "日 本 語 テ ス ト",
+            "transla-",
+            "tion works"
         ]);
-        Assert.Equal("你好世界\nHello   World\n日本語テスト", normalized, "CJK spaces removed while Latin spaces preserved");
+        Assert.Equal("你好世界\nHello   World\n日本語テスト\ntranslation works", normalized, "CJK spaces removed, Latin spaces preserved, hyphenated wrap joined");
+
+        // Auto-language candidate scoring: native English beats hallucinated single CJK, genuine mixed CJK wins
+        string pickedEn = WindowsOcrService.SelectBestAutoCandidate("He11o 一 world", "zh-Hans-CN", "Hello world", "en-US");
+        Assert.Equal("Hello world", pickedEn, "Latin engine wins when CJK engine only emits isolated hallucinated CJK");
+
+        string pickedMixed = WindowsOcrService.SelectBestAutoCandidate("你好世界 Hello World", "zh-Hans-CN", "Hello World", "en-US");
+        Assert.Equal("你好世界 Hello World", pickedMixed, "CJK engine wins on genuine mixed Chinese+English");
+
+        // Preprocessing checks: dark background detection, upscaling, and dark-mode inversion
+        Assert.True(ScreenCaptureService.IsDarkBackground(Drawing.Color.FromArgb(30, 30, 30)), "Dark #1E1E1E detected");
+        Assert.True(!ScreenCaptureService.IsDarkBackground(Drawing.Color.FromArgb(245, 245, 245)), "Light #F5F5F5 detected");
+
+        using (var smallDark = new Drawing.Bitmap(360, 90, Imaging.PixelFormat.Format32bppPArgb))
+        {
+            using (var g = Drawing.Graphics.FromImage(smallDark))
+            {
+                g.Clear(Drawing.Color.FromArgb(30, 30, 30));
+            }
+            using var enhancedDark = ScreenCaptureService.PrepareEnhancedForOcr(smallDark, 2600);
+            Assert.True(enhancedDark.Width > smallDark.Width && enhancedDark.Height > smallDark.Height, "Adaptive upscaling enlarges 360x90 bitmap");
+            var corner = enhancedDark.GetPixel(2, 2);
+            Assert.True(corner.R >= 220 && corner.G >= 220 && corner.B >= 220, $"Dark background inverted to light ({corner.R},{corner.G},{corner.B})");
+        }
 
         // Live Windows native OCR smoke test
         var ocr = new WindowsOcrService();
@@ -939,6 +1007,38 @@ internal static class Program
             recognized.Contains("Hello", StringComparison.OrdinalIgnoreCase) &&
             recognized.Contains("World", StringComparison.OrdinalIgnoreCase),
             $"Live OCR should recognize 'Hello World', got '{recognized}'");
+
+        // Live OCR test: dark-mode small text (14px white on #1E1E1E)
+        using var darkSmallBmp = new Drawing.Bitmap(360, 90, Imaging.PixelFormat.Format32bppPArgb);
+        using (var g = Drawing.Graphics.FromImage(darkSmallBmp))
+        {
+            g.Clear(Drawing.Color.FromArgb(30, 30, 30));
+            g.TextRenderingHint = Drawing.Text.TextRenderingHint.ClearTypeGridFit;
+            using var font = new Drawing.Font("Segoe UI", 14f, Drawing.FontStyle.Regular, Drawing.GraphicsUnit.Pixel);
+            g.DrawString("Dark mode small text test", font, Drawing.Brushes.White, new Drawing.PointF(20, 32));
+        }
+        string darkRecognized = ocr.RecognizeBitmapAsync(darkSmallBmp, settings, CancellationToken.None).GetAwaiter().GetResult();
+        Console.WriteLine($"  [INFO] OCR dark small recognized: \"{darkRecognized}\"");
+        Assert.True(
+            darkRecognized.Contains("Dark", StringComparison.OrdinalIgnoreCase) &&
+            darkRecognized.Contains("text", StringComparison.OrdinalIgnoreCase),
+            $"Live OCR should recognize dark-mode small text, got '{darkRecognized}'");
+
+        // Live OCR test: light-mode small text (14px dark on #FFFFFF)
+        using var lightSmallBmp = new Drawing.Bitmap(360, 90, Imaging.PixelFormat.Format32bppPArgb);
+        using (var g = Drawing.Graphics.FromImage(lightSmallBmp))
+        {
+            g.Clear(Drawing.Color.White);
+            g.TextRenderingHint = Drawing.Text.TextRenderingHint.ClearTypeGridFit;
+            using var font = new Drawing.Font("Segoe UI", 14f, Drawing.FontStyle.Regular, Drawing.GraphicsUnit.Pixel);
+            g.DrawString("Light mode small text test", font, Drawing.Brushes.Black, new Drawing.PointF(20, 32));
+        }
+        string lightRecognized = ocr.RecognizeBitmapAsync(lightSmallBmp, settings, CancellationToken.None).GetAwaiter().GetResult();
+        Console.WriteLine($"  [INFO] OCR light small recognized: \"{lightRecognized}\"");
+        Assert.True(
+            lightRecognized.Contains("Light", StringComparison.OrdinalIgnoreCase) &&
+            lightRecognized.Contains("text", StringComparison.OrdinalIgnoreCase),
+            $"Live OCR should recognize light-mode small text, got '{lightRecognized}'");
     }
 
     private static void TestTranslationStreamOrdering()
@@ -1086,5 +1186,230 @@ internal static class Program
             await Task.Delay(TimeSpan.FromSeconds(10), cancellationToken);
             return 0;
         }
+    }
+
+    private static void TestPinnedTranslationHelpers()
+    {
+        // 1. Opacity clamping
+        Assert.Equal(0.25, PinnedTranslationWindow.ClampOpacity(0.05), "Below min opacity clamped to 0.25");
+        Assert.Equal(1.0, PinnedTranslationWindow.ClampOpacity(1.4), "Above max opacity clamped to 1.0");
+        Assert.Equal(1.0, PinnedTranslationWindow.ClampOpacity(double.NaN), "NaN opacity defaults to 1.0");
+        Assert.Equal(1.0, PinnedTranslationWindow.ClampOpacity(double.PositiveInfinity), "Infinity opacity defaults to 1.0");
+        Assert.Equal(0.65, PinnedTranslationWindow.ClampOpacity(0.654), "Valid opacity rounded to 2 decimals");
+
+        // 2. Work-area clamping
+        var workArea = new Rect(0, 0, 1920, 1040);
+        var inBounds = PinnedTranslationWindow.ClampWindowBoundsToWorkArea(200, 150, 320, 180, workArea, shadowMargin: 10);
+        Assert.Equal(200.0, inBounds.X, "In-bounds X unchanged");
+        Assert.Equal(150.0, inBounds.Y, "In-bounds Y unchanged");
+
+        var tooFarRight = PinnedTranslationWindow.ClampWindowBoundsToWorkArea(1850, 980, 320, 180, workArea, shadowMargin: 10);
+        Assert.Equal(1606.0, tooFarRight.X, "Right edge clamped cleanly inside work area");
+        Assert.Equal(866.0, tooFarRight.Y, "Bottom edge clamped cleanly inside work area");
+
+        var tooFarLeft = PinnedTranslationWindow.ClampWindowBoundsToWorkArea(-100, -50, 320, 180, workArea, shadowMargin: 10);
+        Assert.Equal(-6.0, tooFarLeft.X, "Left edge clamped cleanly inside work area");
+        Assert.Equal(-6.0, tooFarLeft.Y, "Top edge clamped cleanly inside work area");
+
+        // 3. Original text formatting (plain, exact dictionary, inflected lemma dictionary)
+        var plainData = new PinnedTranslationData("Hello world", "你好世界", false, null, null, 100, 100, 12);
+        Assert.Equal("Hello world", PinnedTranslationWindow.FormatOriginalDisplayText(plainData), "Plain sentence original text");
+
+        var exactDict = new PinnedTranslationData("scrutiny", "n. 仔细检查", true, "scrutiny", "/ˈskruːtəni/", 100, 100, 12);
+        Assert.Equal("scrutiny /ˈskruːtəni/", PinnedTranslationWindow.FormatOriginalDisplayText(exactDict), "Exact dictionary headword + phonetic");
+
+        var lemmaDict = new PinnedTranslationData("running", "v. 跑；运行", true, "run", "/rʌn/", 100, 100, 12);
+        Assert.Equal("running → run /rʌn/", PinnedTranslationWindow.FormatOriginalDisplayText(lemmaDict), "Inflected source shows arrow to lemma");
+
+        var emptySourceDict = new PinnedTranslationData("", "v. 跑", true, "run", null, 100, 100, 12);
+        Assert.Equal("run", PinnedTranslationWindow.FormatOriginalDisplayText(emptySourceDict), "Empty source falls back to headword");
+
+        // 4. Control bar auto-hide logic
+        Assert.True(!PinnedTranslationWindow.ShouldShowControlBar(false, false, false), "Control bar hidden when pointer leaves and idle");
+        Assert.True(PinnedTranslationWindow.ShouldShowControlBar(true, false, false), "Control bar visible while hovered");
+        Assert.True(PinnedTranslationWindow.ShouldShowControlBar(false, true, false), "Control bar stays visible while dragging opacity slider");
+        Assert.True(PinnedTranslationWindow.ShouldShowControlBar(false, false, true), "Control bar stays visible while resizing");
+
+        // 5. TranslationUpdate.SourceText propagation
+        var update = new TranslationUpdate(false, false, false, null, null, "译文", SourceText: "Original text");
+        Assert.Equal("Original text", update.SourceText, "TranslationUpdate preserves SourceText");
+        var defaultUpdate = new TranslationUpdate(false, false, false, null, null, "译文");
+        Assert.Null(defaultUpdate.SourceText, "TranslationUpdate SourceText defaults to null for existing callers");
+    }
+
+    private static void TestLatexMathParser()
+    {
+        // 1. Fraction + sqrt + superscript/subscript (quadratic formula)
+        MathNode quad = LatexMathParser.Parse(@"x = \frac{-b \pm \sqrt{b^2 - 4ac}}{2a}");
+        Assert.True(quad is MathSequence { Items.Count: 3 }, "Quadratic formula parses into x, =, frac");
+        var quadSeq = (MathSequence)quad;
+        Assert.True(quadSeq.Items[2] is MathFraction, "Third atom is MathFraction");
+
+        // 2. Indexed root
+        MathNode cubeRoot = LatexMathParser.Parse(@"\sqrt[3]{x + 1}");
+        Assert.True(cubeRoot is MathSqrt { Index: not null }, "Indexed sqrt preserves index");
+
+        // 3. Big operator with limits
+        MathNode sum = LatexMathParser.Parse(@"\sum_{i=1}^{n} \frac{1}{i^2} = \frac{\pi^2}{6}");
+        Assert.True(sum is MathSequence s && s.Items[0] is MathScript { Base: MathOperator { IsBigOperator: true }, Subscript: not null, Superscript: not null },
+            "Sum with lower and upper limits parsed");
+
+        // 4. Matrix & cases environments
+        MathNode pmat = LatexMathParser.Parse(@"\begin{pmatrix} a & b \\ c & d \end{pmatrix}");
+        Assert.True(pmat is MathMatrix { Environment: "pmatrix", Rows.Count: 2 } pm && pm.Rows[0].Count == 2,
+            "2x2 pmatrix parsed cleanly");
+
+        MathNode cases = LatexMathParser.Parse(@"\begin{cases} x & x \ge 0 \\ -x & x < 0 \end{cases}");
+        Assert.True(cases is MathMatrix { Environment: "cases", Rows.Count: 2 }, "cases environment parsed cleanly");
+
+        // 5. Delimiters, accents, blackboard & calligraphic styles
+        MathNode del = LatexMathParser.Parse(@"\left( \hat{x} + \vec{v} \right) \in \mathbb{R}^n");
+        Assert.True(del is MathSequence ds && ds.Items[0] is MathDelimited { Left: "(", Right: ")" }, "Left/right delimiters parsed");
+        Assert.Equal("ℝ", LatexMathParser.ToBlackboardChar('R'), "Blackboard R");
+        Assert.Equal("ℒ", LatexMathParser.ToCalligraphicChar('L'), "Calligraphic L");
+
+        // 6. Unicode math & surrogate pairs (copied from KaTeX/MathML)
+        MathNode uniGrad = LatexMathParser.Parse("∇ℒ(𝜃) = ∂ℒ/∂𝜃_i");
+        Assert.True(uniGrad is MathSequence ug && ug.Items.Count >= 6, "Unicode gradient with surrogate pair 𝜃 parsed cleanly");
+
+        // 7. Malformed / streaming partial LaTeX never throws
+        MathNode partial1 = LatexMathParser.Parse(@"\frac{a + b");
+        Assert.NotNull(partial1, "Unclosed frac tolerated during streaming");
+        MathNode partial2 = LatexMathParser.Parse(@"\left(\sqrt{x^");
+        Assert.NotNull(partial2, "Unclosed left/sqrt/script tolerated during streaming");
+    }
+
+    private static void TestMarkdownAndSynonymParser()
+    {
+        // 1. Plain text vs rich formatting detection (currency safety!)
+        Assert.True(!MarkdownParser.HasRichFormatting("这是一个普通的中文句子。"), "Plain Chinese has no rich formatting");
+        Assert.True(!MarkdownParser.HasRichFormatting("This item costs $100 today."), "Single dollar currency is plain text");
+        Assert.True(!MarkdownParser.HasRichFormatting("The price ranges from $5 to $10 per month."), "Two currency values are NOT math");
+        Assert.True(!MarkdownParser.HasRichFormatting("snake_case_var and 2 * 3 * 4"), "Snake case and spaced multiplication are plain text");
+
+        Assert.True(MarkdownParser.HasRichFormatting("质能方程为 $E = mc^2$。"), "Inline $...$ detected as rich");
+        Assert.True(MarkdownParser.HasRichFormatting(@"公式 \(\alpha + \beta = 1\)"), "Inline \\(...\\) detected as rich");
+        Assert.True(MarkdownParser.HasRichFormatting("$$\n\\int_0^1 x^2 dx = \\frac{1}{3}\n$$"), "Display $$...$$ detected as rich");
+        Assert.True(MarkdownParser.HasRichFormatting("这是 **重点** 内容"), "Bold Markdown detected as rich");
+        Assert.True(MarkdownParser.HasRichFormatting("调用 `foo()` 函数"), "Inline code detected as rich");
+        Assert.True(MarkdownParser.HasRichFormatting("## 小标题\n- 条目一"), "Heading + list detected as rich");
+
+        // 2. Block parsing: heading, paragraph with inline math/bold/code, display math, fenced code, list, table
+        const string sampleMd = """
+            ## 公式与代码
+
+            能量公式为 **$E = mc^2$**，函数 `compute()` 返回结果：
+
+            $$
+            \sum_{i=1}^n i = \frac{n(n+1)}{2}
+            $$
+
+            ```python
+            def f(x):
+                return x * x
+            ```
+
+            - 第一项
+            - 第二项
+
+            | 符号 | 含义 |
+            | --- | --- |
+            | $\alpha$ | 学习率 |
+            """;
+
+        var blocks = MarkdownParser.ParseBlocks(sampleMd);
+        Assert.True(blocks.Any(b => b is MdHeading { Level: 2 }), "H2 parsed");
+        Assert.True(blocks.Any(b => b is MdParagraph), "Paragraph parsed");
+        Assert.True(blocks.Any(b => b is MdMathBlock), "Display math block parsed");
+        Assert.True(blocks.Any(b => b is MdCodeBlock { Language: "python" }), "Python fenced code block parsed");
+        Assert.True(blocks.Any(b => b is MdList { Ordered: false, Items.Count: 2 }), "Bullet list parsed");
+        Assert.True(blocks.Any(b => b is MdTable { Headers.Count: 2, Rows.Count: 1 }), "GFM table parsed");
+
+        // 3. Inline currency vs math
+        var currencyInlines = MarkdownParser.ParseInlines("Costs $5 to $10 total.");
+        Assert.True(currencyInlines.All(i => i is MdText), "Currency inlines stay plain MdText");
+
+        var mathInlines = MarkdownParser.ParseInlines(@"设 $x_1 = 2$ 且 \(\beta \ge 0\)。");
+        Assert.Equal(2, mathInlines.Count(i => i is MdInlineMath), "Both $...$ and \\(...\\) parsed as MdInlineMath");
+
+        // 4. Synonym parsing: new tagged format, legacy format, streaming partial format
+        const string newSynonyms = """
+            - **landscape** [常用]：自然或人工整体景色
+            - **scenery** [不可数]：侧重自然风光
+            - **vista** [书面]：开阔壮丽的远景
+            """;
+        var parsedNew = MarkdownParser.ParseSynonyms(newSynonyms);
+        Assert.Equal(3, parsedNew.Count, "3 tagged synonyms parsed");
+        Assert.Equal("landscape", parsedNew[0].Word, "First synonym word");
+        Assert.Equal("常用", parsedNew[0].Tag, "First synonym tag");
+        Assert.Equal("自然或人工整体景色", parsedNew[0].Explanation, "First synonym explanation");
+
+        const string legacySynonyms = "- view：强调从某一位置看到的景色。";
+        var parsedLegacy = MarkdownParser.ParseSynonyms(legacySynonyms);
+        Assert.Equal(1, parsedLegacy.Count, "Legacy synonym parsed");
+        Assert.Equal("view", parsedLegacy[0].Word, "Legacy word extracted");
+        Assert.Null(parsedLegacy[0].Tag, "Legacy has no tag");
+        Assert.Equal("强调从某一位置看到的景色", parsedLegacy[0].Explanation, "Trailing period trimmed cleanly");
+
+        var streamingPartial = MarkdownParser.ParseSynonyms("- **landsc");
+        Assert.Equal(1, streamingPartial.Count, "Streaming partial synonym parsed");
+        Assert.Equal("landsc", streamingPartial[0].Word, "Streaming partial word stripped of raw asterisks");
+        // 5. Broken KaTeX/MathJax vertical math line normalization
+        string brokenKatex = "For calculating the gradients of the loss function\n∇\nL\n(\nθ\n)\n=\n∂\nL\n/\n∂\nθ\ni";
+        string fixedKatex = MarkdownParser.NormalizeBrokenMathLines(brokenKatex);
+        Assert.True(!fixedKatex.Contains('\n'), $"Broken KaTeX formula reassembled onto one line, got '{fixedKatex}'");
+        Assert.True(fixedKatex.Contains("∇L(θ) = ∂L/∂θi", StringComparison.Ordinal), $"Formula tokens preserved cleanly, got '{fixedKatex}'");
+
+        string midSentenceKatex = "Compute\nx\n+\ny\n=\nz\nfor all values.";
+        string fixedMid = MarkdownParser.NormalizeBrokenMathLines(midSentenceKatex);
+        Assert.Equal("Compute x + y = z for all values.", fixedMid, "Mid-sentence vertical math joined inline");
+
+        string dupKatex = "Gradient ∇L(θ) = ∂L/∂θi\n∇\nL\n(\nθ\n)\n=\n∂\nL\n/\n∂\nθ\ni";
+        Assert.Equal("Gradient ∇L(θ) = ∂L/∂θi", MarkdownParser.NormalizeBrokenMathLines(dupKatex), "KaTeX double-copy deduplicated");
+
+        string normalMultiLine = "Line one\nLine two\nLine three";
+        Assert.Equal(normalMultiLine, MarkdownParser.NormalizeBrokenMathLines(normalMultiLine), "Normal multi-line prose untouched");
+    }
+
+    private static void TestRichDocumentBuilderOnSta()
+    {
+        Exception? threadError = null;
+        var thread = new Thread(() =>
+        {
+            try
+            {
+                var mathDoc = RichDocumentBuilder.BuildDocument(
+                    "## 欧拉公式\n\n内联公式 $e^{i\\pi} + 1 = 0$ 与分式：\n\n$$\\int_0^\\infty e^{-x^2}\\,dx = \\frac{\\sqrt{\\pi}}{2}$$\n\n> 经典结果，见 `math.h`。",
+                    fontSize: 13.0,
+                    isSynonyms: false);
+                Assert.True(mathDoc.Blocks.Count >= 4, $"Math+Markdown FlowDocument built ({mathDoc.Blocks.Count} blocks)");
+
+                var synDoc = RichDocumentBuilder.BuildDocument(
+                    "- **check** [常用]：查看是否有问题\n- **inspect** [正式]：仔细查验细节\n- **examine** [书面]：系统审查或测试\n- **review** [常用]：复查评估已做之事",
+                    fontSize: 12.0,
+                    isSynonyms: true);
+                Assert.Equal(4, synDoc.Blocks.Count, "Synonym FlowDocument produces 4 clean item blocks");
+
+                double idealShort = RichDocumentBuilder.EstimateIdealWidth(synDoc, minContentWidth: 149, maxContentWidth: 329, pixelsPerDip: 1.0);
+                Assert.True(idealShort >= 149 && idealShort < 260, $"Compact synonym list shrinks below max width (got {idealShort})");
+
+                var longDoc = RichDocumentBuilder.BuildDocument(
+                    "- **comprehensive** [正式]：涵盖范围极广、内容非常详尽且全面的表达方式示例文本",
+                    fontSize: 12.0,
+                    isSynonyms: true);
+                double idealLong = RichDocumentBuilder.EstimateIdealWidth(longDoc, minContentWidth: 149, maxContentWidth: 329, pixelsPerDip: 1.0);
+                Assert.Equal(329.0, idealLong, "Long synonym line clamps cleanly to maxContentWidth");
+            }
+            catch (Exception ex)
+            {
+                threadError = ex;
+            }
+        });
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        thread.Join();
+
+        if (threadError is not null)
+            throw new InvalidOperationException("STA RichDocumentBuilder test failed", threadError);
     }
 }

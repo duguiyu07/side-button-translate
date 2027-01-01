@@ -81,33 +81,52 @@ internal sealed class LlmTranslationService : IDisposable
     public static (string SystemPrompt, string UserPrompt) BuildPrompts(
         TranslationPlan plan,
         AppSettings settings,
-        bool forceDetailedDictionary = false)
+        bool forceDetailedDictionary = false,
+        bool isFromOcr = false)
     {
         string targetName = plan.TargetLanguage.ToPromptName();
         string myLangName = settings.MyLanguage.ToPromptName();
+        bool useOcrCorrection = isFromOcr && settings.EnableOcrAiCorrection;
 
         if (plan.Mode == QueryMode.MyLanguageWordSynonyms)
         {
             string sys =
                 $"You are a concise bilingual lexicographer. The user gives a single word or short idiom in {myLangName}. " +
-                $"Provide 3 to 5 accurate and natural {targetName} words/expressions for it, and briefly explain the nuance/usage difference between them in {myLangName}. " +
-                "Format EVERY line strictly as:\n- <word>：<concise meaning and nuance in " + myLangName + ">\n" +
-                "Output ONLY the bullet lines. No introduction, no conclusion, no markdown headers.";
+                (useOcrCorrection
+                    ? "Note: the input comes from screen OCR and may contain minor visually similar character misreads; silently infer the intended word from context before answering. "
+                    : string.Empty) +
+                $"Provide 3 to 4 most accurate and natural {targetName} equivalents, ordered from most common to more specific. " +
+                "Format EVERY line strictly as:\n" +
+                $"- **<word>** [<optional 2-4 char usage/register tag in {myLangName}>]：<ultra-concise core distinction in {myLangName}, max 12 chars, no period>\n" +
+                "Example style (Chinese -> English):\n" +
+                "- **landscape** [常用]：自然或人工整体景色\n" +
+                "- **scenery** [不可数]：侧重自然风光\n" +
+                "- **vista** [书面]：开阔壮丽的远景\n" +
+                "Keep each explanation crisp, direct, and under one short clause. Output ONLY the bullet lines with no introduction, conclusion, or extra commentary.";
             return (sys, plan.SourceText);
         }
 
         if (plan.Mode == QueryMode.SecondLanguageWordDict || forceDetailedDictionary)
         {
-            string sys =
-                $"You are a concise bilingual dictionary. Define the given word in {targetName}. " +
-                "Include phonetic/pinyin on the first line if applicable, followed by part-of-speech and concise meanings (max 4 short lines). " +
-                "Do not add conversational filler.";
+            string sys = useOcrCorrection
+                ? $"You are a concise bilingual dictionary. The user's input comes from screen OCR and may contain minor character typos or visually similar misreads (e.g., l/I/1, 0/O, rn/m). " +
+                  $"If there is an obvious OCR typo, infer the intended word and show the corrected word followed by its phonetic/pinyin on the first line; otherwise show phonetic/pinyin on the first line if applicable, followed by part-of-speech and concise meanings in {targetName} (max 4 short lines). Do not add conversational filler."
+                : $"You are a concise bilingual dictionary. Define the given word in {targetName}. " +
+                  "Include phonetic/pinyin on the first line if applicable, followed by part-of-speech and concise meanings (max 4 short lines). " +
+                  "Do not add conversational filler.";
             return (sys, plan.SourceText);
         }
 
-        string sentenceSys =
-            $"You are a fast, accurate translator. Translate the user's text naturally into {targetName}. " +
-            "Preserve original meaning, tone, and line breaks. Output ONLY the translated text with no quotes, notes, or explanations.";
+        string sentenceSys = useOcrCorrection
+            ? $"You are a fast, accurate translator. The user's text comes from screen OCR and may contain visually similar character errors (e.g., l/I/1, 0/O, rn/m, misread CJK/Kana characters), stray symbols, or broken line wraps. " +
+              $"Silently infer and correct obvious OCR mistakes from context, then translate the text naturally into {targetName}. " +
+              "Preserve original meaning, tone, logical paragraph breaks, Markdown formatting, and LaTeX math formulas ($...$, $$...$$, \\(...\\), \\[...\\]) intact. " +
+              "Keep inline math ($...$) on the same line as surrounding text; NEVER insert line breaks between symbols of a formula. If a formula in the input is fragmented across lines or written as plain Unicode math, reconstruct it cleanly as valid inline LaTeX ($...$, or $$...$$ only for standalone equations). " +
+              "Output ONLY the translated text without mentioning OCR errors, quotes, notes, or explanations."
+            : $"You are a fast, accurate translator. Translate the user's text naturally into {targetName}. " +
+              "Preserve original meaning, tone, logical paragraph breaks, Markdown formatting, and LaTeX math formulas ($...$, $$...$$, \\(...\\), \\[...\\]) intact. " +
+              "Keep inline math ($...$) on the same line as surrounding text; NEVER insert line breaks between symbols of a formula. If a formula in the input is fragmented across lines (e.g., copied from a webpage or PDF) or written as plain Unicode math, reconstruct it cleanly as valid inline LaTeX ($...$, or $$...$$ only for standalone equations). " +
+              "Output ONLY the translated text with no quotes, notes, or explanations.";
         return (sentenceSys, plan.SourceText);
     }
 
@@ -116,7 +135,8 @@ internal sealed class LlmTranslationService : IDisposable
         AppSettings settings,
         Action<string> onPartialText,
         bool forceDetailedDictionary,
-        CancellationToken ct)
+        CancellationToken ct,
+        bool isFromOcr = false)
     {
         if (string.IsNullOrWhiteSpace(settings.ApiBaseUrl) || string.IsNullOrWhiteSpace(settings.ModelName))
             throw new InvalidOperationException(LocalizationService.Get("Str_ErrMissingUrlOrModel"));
@@ -125,7 +145,7 @@ internal sealed class LlmTranslationService : IDisposable
             throw new InvalidOperationException(LocalizationService.Get("Str_ErrMissingApiKey"));
 
         string endpoint = BuildCompletionsEndpoint(settings.ApiBaseUrl);
-        var (sysPrompt, userPrompt) = BuildPrompts(plan, settings, forceDetailedDictionary);
+        var (sysPrompt, userPrompt) = BuildPrompts(plan, settings, forceDetailedDictionary, isFromOcr);
 
         var requestBody = new
         {

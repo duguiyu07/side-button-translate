@@ -367,6 +367,18 @@ internal static class Win32Methods
         }
     }
 
+    public static void MakeWindowToolWindow(IntPtr hwnd)
+    {
+        IntPtr exStyle = IntPtr.Size == 8
+            ? GetWindowLongPtr64(hwnd, GWL_EXSTYLE)
+            : GetWindowLong32(hwnd, GWL_EXSTYLE);
+        long updated = exStyle.ToInt64() | WS_EX_TOOLWINDOW;
+        if (IntPtr.Size == 8)
+            SetWindowLongPtr64(hwnd, GWL_EXSTYLE, new IntPtr(updated));
+        else
+            SetWindowLong32(hwnd, GWL_EXSTYLE, new IntPtr((int)updated));
+    }
+
     public static void MakeWindowNoActivateAndToolWindow(IntPtr hwnd)
     {
         IntPtr exStyle = IntPtr.Size == 8

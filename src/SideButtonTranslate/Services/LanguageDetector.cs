@@ -296,7 +296,7 @@ internal sealed partial class LanguageDetector
 
     public TranslationPlan PlanQuery(string rawText, LanguageCode myLang, LanguageCode secondLang)
     {
-        string clean = rawText.Trim();
+        string clean = MarkdownParser.NormalizeBrokenMathLines(rawText.Trim());
         LanguageCode detected = DetectLanguage(clean, myLang, secondLang);
 
         LanguageCode target;

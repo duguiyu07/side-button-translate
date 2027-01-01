@@ -29,10 +29,12 @@ public partial class App : Application
     private GlobalMouseHook? _mouseHook;
 
     private FloatingPopupWindow? _popupWindow;
+    private readonly List<PinnedTranslationWindow> _pinnedWindows = [];
     private OcrSelectionOverlayWindow? _ocrOverlay;
     private SettingsWindow? _settingsWindow;
     private WinForms.NotifyIcon? _trayIcon;
     private WinForms.ToolStripMenuItem? _openSettingsMenuItem;
+    private WinForms.ToolStripMenuItem? _closeAllPinnedMenuItem;
     private WinForms.ToolStripMenuItem? _pauseMenuItem;
     private WinForms.ToolStripMenuItem? _checkUpdatesMenuItem;
     private WinForms.ToolStripMenuItem? _exitMenuItem;
@@ -93,7 +95,7 @@ public partial class App : Application
             _popupWindow.ApplyUpdate(update);
         };
         _popupWindow.RetryRequested += () => _ = Task.Run(() => _coordinator.RetryLastAsync());
-        _popupWindow.SettingsRequested += ShowSettingsWindow;
+        _popupWindow.PinRequested += OpenPinnedTranslationWindow;
 
         _mouseHook = new GlobalMouseHook
         {
@@ -229,6 +231,10 @@ public partial class App : Application
         RefreshTrayLocalization();
 
         _popupWindow?.ApplyFontSize(updated.FontSize);
+        foreach (var pinned in _pinnedWindows)
+        {
+            pinned.ApplyFontSize(updated.FontSize);
+        }
         if (_mouseHook is not null)
         {
             _mouseHook.TriggerButton = updated.TriggerButton;
@@ -271,11 +277,16 @@ public partial class App : Application
 
         var menu = new WinForms.ContextMenuStrip();
         _openSettingsMenuItem = new WinForms.ToolStripMenuItem("", null, (_, _) => Dispatcher.Invoke(ShowSettingsWindow));
+        _closeAllPinnedMenuItem = new WinForms.ToolStripMenuItem("", null, (_, _) => Dispatcher.Invoke(CloseAllPinnedWindows))
+        {
+            Visible = false
+        };
         _pauseMenuItem = new WinForms.ToolStripMenuItem("", null, (_, _) => Dispatcher.Invoke(ToggleHookPause));
         _checkUpdatesMenuItem = new WinForms.ToolStripMenuItem("", null, (_, _) => Dispatcher.Invoke(() => ShowSettingsForUpdate(forceRecheck: _availableUpdate is null)));
         _exitMenuItem = new WinForms.ToolStripMenuItem("", null, (_, _) => Dispatcher.Invoke(Shutdown));
 
         menu.Items.Add(_openSettingsMenuItem);
+        menu.Items.Add(_closeAllPinnedMenuItem);
         menu.Items.Add(_pauseMenuItem);
         menu.Items.Add(_checkUpdatesMenuItem);
         menu.Items.Add(new WinForms.ToolStripSeparator());
@@ -301,6 +312,15 @@ public partial class App : Application
         bool isActive = _mouseHook?.IsEnabled ?? true;
         if (_openSettingsMenuItem is not null)
             _openSettingsMenuItem.Text = LocalizationService.Get("Str_TrayOpenSettings");
+        if (_closeAllPinnedMenuItem is not null)
+        {
+            int pinnedCount = _pinnedWindows.Count;
+            _closeAllPinnedMenuItem.Visible = pinnedCount > 0;
+            if (pinnedCount > 0)
+            {
+                _closeAllPinnedMenuItem.Text = LocalizationService.Format("Str_TrayCloseAllPinnedFmt", pinnedCount);
+            }
+        }
         if (_pauseMenuItem is not null)
             _pauseMenuItem.Text = LocalizationService.Get(isActive ? "Str_TrayPause" : "Str_TrayResume");
         if (_checkUpdatesMenuItem is not null)
@@ -322,6 +342,29 @@ public partial class App : Application
 
         _mouseHook.IsEnabled = !_mouseHook.IsEnabled;
         RefreshTrayLocalization();
+    }
+
+    private void OpenPinnedTranslationWindow(PinnedTranslationData data)
+    {
+        _coordinator?.CancelCurrent();
+
+        var pinned = new PinnedTranslationWindow(data);
+        _pinnedWindows.Add(pinned);
+        pinned.Closed += (_, _) =>
+        {
+            _pinnedWindows.Remove(pinned);
+            RefreshTrayLocalization();
+        };
+        pinned.Show();
+        RefreshTrayLocalization();
+    }
+
+    private void CloseAllPinnedWindows()
+    {
+        foreach (var pinned in _pinnedWindows.ToList())
+        {
+            pinned.Close();
+        }
     }
 
     private void ShowSettingsWindow()
@@ -490,6 +533,12 @@ public partial class App : Application
             _settingsWindow.AllowCloseToExit = true;
             _settingsWindow.Close();
         }
+
+        foreach (var pinned in _pinnedWindows.ToList())
+        {
+            pinned.Close();
+        }
+        _pinnedWindows.Clear();
 
         _ocrOverlay?.Close();
         _popupWindow?.Close();
